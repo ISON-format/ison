@@ -36,6 +36,17 @@ int tests_failed = 0;
     } \
 } while(0)
 
+// ASSERT throws; it is deliberately NOT the <cassert> assert().
+//
+// CMake's Release configuration defines NDEBUG, which compiles assert() out
+// entirely. A suite written with assert() therefore reports every test passing
+// under `ctest -C Release` while checking nothing at all -- a silent false
+// pass, not a failure, so nothing about the output looks wrong. That is exactly
+// what happened to ison-graph-cpp: 134 assertions vanished in Release and a
+// golden-fixture test "passed" against a golden the code no longer matched.
+//
+// Throwing keeps the check alive in every configuration. Verified by corrupting
+// a golden and confirming the Release binary exits non-zero.
 #define ASSERT(cond) do { \
     if (!(cond)) throw std::runtime_error("Assertion failed: " #cond); \
 } while(0)
