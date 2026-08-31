@@ -38,7 +38,7 @@
 namespace ison {
 
 // Version info
-static const char* VERSION = "1.1.0";
+static const char* VERSION = "1.1.2";
 
 } // namespace ison
 
@@ -49,7 +49,7 @@ static const char* VERSION = "1.1.0";
 // these.
 #define ISON_VERSION_MAJOR 1
 #define ISON_VERSION_MINOR 1
-#define ISON_VERSION_PATCH 0
+#define ISON_VERSION_PATCH 2
 
 namespace ison {
 
