@@ -40,6 +40,19 @@ namespace ison {
 // Version info
 static const char* VERSION = "1.1.0";
 
+} // namespace ison
+
+// Numeric version, usable in preprocessor conditionals. VERSION above is a
+// const char* and cannot be compared at compile time, so a consumer had no
+// way to require a minimum parser version - a stale header produced a subtle
+// behavioural mismatch instead of a build failure. ison-graph-cpp gates on
+// these.
+#define ISON_VERSION_MAJOR 1
+#define ISON_VERSION_MINOR 1
+#define ISON_VERSION_PATCH 0
+
+namespace ison {
+
 // =============================================================================
 // Optional implementation for C++11/14
 // =============================================================================

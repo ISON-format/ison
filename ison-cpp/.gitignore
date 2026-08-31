@@ -31,3 +31,11 @@ Thumbs.db
 # Environment
 .env
 .env.local
+
+# Any build directory, not just the two names we happened to use. A directory
+# called build-vt slipped past `build/` and `cmake-build-*` and put 44MB of
+# MSVC object files, .pdb and .tlog output into a commit.
+build*/
+*.pdb
+*.ilk
+*.tlog
