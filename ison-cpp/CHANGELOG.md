@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.2] - 2026-08-08
+
+### Added
+
+- **`ISON_VERSION_MAJOR` / `MINOR` / `PATCH`**: numeric version macros usable in preprocessor conditionals. `VERSION` is a `const char*`, so a consumer had no way to require a minimum parser version at compile time -- a stale `ison_parser.hpp` produced a subtle behavioural mismatch instead of a build failure. `#if !defined(ISON_VERSION_MAJOR)` also catches a header old enough to predate the macros.
+
+### Fixed
+
+- **`VERSION` Lagged The Release Tags**: the header reported `1.1.0` through the v1.1.1 release, so anything reading `ison::VERSION` on a v1.1.1 checkout got the wrong answer. Header, macros and CMake now agree. The macros cannot claim 1.1.0 or 1.1.1 -- both are already tagged without them -- so a consumer gating on `ISON_VERSION_*` needs 1.1.2, which is the release that actually carries them.
+
 ## [1.1.0] - 2026-08-05
 
 > **Breaking.** Serialization now rejects block and field names that cannot be

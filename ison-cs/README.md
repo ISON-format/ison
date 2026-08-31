@@ -192,4 +192,7 @@ MIT — Copyright (c) 2025 Mahesh Vaikri
 
 ## Version
 
-Compatible with ISON v1.0.4+
+Released in lockstep with the rest of the ISON family, against a shared
+cross-language parity corpus. See the [changelog](https://github.com/ISON-format/ison/blob/main/ison-cs/CHANGELOG.md) for this
+package's history; the number is not repeated here, because a hardcoded one
+goes stale the next time it moves.

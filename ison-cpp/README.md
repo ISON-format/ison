@@ -44,6 +44,31 @@ cmake ..
 sudo make install
 ```
 
+### Requiring a minimum version
+
+Option 1 copies the header, which means a project can end up carrying an old
+one indefinitely and never know. A stale parser does not announce itself -- it
+produces subtly different output, which is the worst failure mode this library
+has. Guard against it at compile time:
+
+```cpp
+#include "ison_parser.hpp"
+
+#if !defined(ISON_VERSION_MAJOR) || (ISON_VERSION_MAJOR == 1 && ISON_VERSION_MINOR < 1)
+#  error "ison-cpp >= 1.1.0 required; this ison_parser.hpp is older."
+#endif
+```
+
+`ISON_VERSION_MAJOR`, `ISON_VERSION_MINOR` and `ISON_VERSION_PATCH` are integers
+usable in preprocessor conditionals. `ison::VERSION` is a `const char*` and
+cannot be tested this way, which is why the macros exist. The `!defined` arm
+matters as much as the comparison: it catches a header old enough to predate the
+macros themselves, which would otherwise pass a bare `<` test by evaluating to
+zero.
+
+The macros arrived in **1.1.2**. Versions 1.1.0 and 1.1.1 are already tagged
+without them, so a project gating on `ISON_VERSION_*` needs 1.1.2 or later.
+
 ### Basic Usage
 
 ```cpp
