@@ -106,6 +106,13 @@ warn_unused_configs = true
 disallow_untyped_defs = true
 
 [tool.pytest.ini_options]
+# Test the working tree, not whatever copy happens to be installed.
+#
+# Without this, `import ison_parser` inside a test resolves to site-packages,
+# so the suite validates an installed package while the source is edited. It
+# passed all session against a copy that was merely recent enough, and only
+# surfaced when a change made the two disagree.
+pythonpath = ["src"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"

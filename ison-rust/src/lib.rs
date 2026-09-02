@@ -901,7 +901,7 @@ impl Serializer {
             Value::Null => "null".to_string(),
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Int(i) => i.to_string(),
-            Value::Float(f) => f.to_string(),
+            Value::Float(f) => format_float(*f),
             Value::Reference(r) => r.to_ison(),
             Value::String(s) => self.serialize_string(s),
         }
@@ -1186,7 +1186,7 @@ impl CanonicalSerializer {
             Value::Null => "null".to_string(),
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Int(i) => i.to_string(),
-            Value::Float(f) => f.to_string(),
+            Value::Float(f) => format_float(*f),
             Value::Reference(r) => r.to_ison(),
             Value::String(s) => self.serialize_string_canonical(s),
         }
@@ -1283,7 +1283,7 @@ impl CanonicalSerializer {
             Value::Null => String::new(), // Should not be used due to null check
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Int(i) => i.to_string(),
-            Value::Float(f) => f.to_string(),
+            Value::Float(f) => format_float(*f),
             Value::Reference(r) => r.to_ison(),
             Value::String(s) => s.clone(),
         }
@@ -1449,10 +1449,28 @@ fn isonl_serialize_value(value: &Value) -> String {
         Value::Null => "null".to_string(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Int(i) => i.to_string(),
-        Value::Float(f) => f.to_string(),
+        Value::Float(f) => format_float(*f),
         Value::Reference(r) => r.to_ison(),
         Value::String(s) => isonl_quote_if_needed(s),
     }
+}
+
+/// Render a float in ISON's canonical numeric form.
+///
+/// ISON has one integer-valued number: a float that happens to be integral
+/// renders as an integer, which `f64::to_string` already does. The format
+/// defines it that way because JavaScript cannot do otherwise -- there `1.0`
+/// and `1` are the same value.
+///
+/// Negative zero is the exception, and the only one. It is integral but has no
+/// integer form, and `to_string` renders it `-0`, which reads back as the
+/// integer 0 and loses the sign. `-0.0` keeps it, and keeps these bytes
+/// identical to the other six implementations.
+fn format_float(f: f64) -> String {
+    if f == 0.0 && f.is_sign_negative() {
+        return "-0.0".to_string();
+    }
+    f.to_string()
 }
 
 /// Characters a block kind or name may not contain, plus the two more that a

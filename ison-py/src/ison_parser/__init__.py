@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import re
 import json
+import math
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Optional, Generator
@@ -207,6 +208,33 @@ class Document:
     def to_json(self, indent: int = 2) -> str:
         """Convert to JSON string"""
         return json.dumps(self.to_dict(), indent=indent, default=_json_default)
+
+
+def _format_number(value) -> str:
+    """Render an int or float in ISON's canonical numeric form.
+
+    ISON has one integer-valued number. A float that happens to be integral
+    normalises to integer form, because that is the only rendering every
+    implementation can produce: in JavaScript ``1.0`` and ``1`` are the same
+    value -- ``Object.is(1.0, 1)`` is true -- so a format promising to
+    distinguish them would be making a promise ison-js and ison-ts cannot keep,
+    and the divergence would be silent.
+
+    Negative zero is the exception, and the only one. It is integral but has no
+    integer form: ``int(-0.0)`` is ``0``, which discards the sign. JavaScript
+    holds -0 perfectly well (``Object.is(-0, 0)`` is false), so the sign is
+    preservable everywhere and is preserved -- ``-0.0`` stays a float.
+    """
+    if isinstance(value, bool):          # bool is an int subclass in Python
+        return 'true' if value else 'false'
+    if isinstance(value, float):
+        if value != value or value in (float('inf'), float('-inf')):
+            return str(value)
+        if value == 0.0 and math.copysign(1.0, value) < 0:
+            return '-0.0'
+        if value.is_integer():
+            return str(int(value))
+    return str(value)
 
 
 def _json_default(obj):
@@ -907,13 +935,18 @@ class Serializer:
             #     characters -- "Ａ" U+FF21 encodes to EF BF A1 and must precede
             #     "😀" U+1F600 at F0 9F 98 80, but UTF-16 puts the emoji's lead
             #     surrogate D83D first. Those ports must encode explicitly.
+            # _format_number, not str: the sort key must render exactly as
+            # emission does. str(1.0) is '1.0' while the emitted form is '1',
+            # and every other implementation sorts on its own emitted form --
+            # so keying on str() here made ison-py order rows differently from
+            # the other six while each emitted correct bytes for its own order.
             key = []
             for field in sorted_fields:
                 value = cls._get_nested_value(row, field)
                 if value is None:
                     key.append((1, ''))
                 else:
-                    key.append((0, str(value)))
+                    key.append((0, _format_number(value)))
             return tuple(key)
 
         # Fast path: if the first column already distinguishes every row there
@@ -927,7 +960,7 @@ class Serializer:
 
         def first_key(row):
             value = cls._get_nested_value(row, first)
-            return (1, '') if value is None else (0, str(value))
+            return (1, '') if value is None else (0, _format_number(value))
 
         first_keys = [first_key(r) for r in block.rows]
         if len(set(first_keys)) == len(first_keys):
@@ -1066,7 +1099,7 @@ class Serializer:
             return value.to_ison()
 
         if isinstance(value, (int, float)):
-            return str(value)
+            return _format_number(value)
 
         if isinstance(value, str):
             return cls._quote_if_needed(value)
@@ -1844,7 +1877,7 @@ class ISONLSerializer:
             return value.to_ison()
 
         if isinstance(value, (int, float)):
-            return str(value)
+            return _format_number(value)
 
         if isinstance(value, str):
             return cls._quote_if_needed(value)

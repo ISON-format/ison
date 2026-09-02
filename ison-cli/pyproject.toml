@@ -69,5 +69,10 @@ Issues = "https://github.com/ISON-format/ison/issues"
 where = ["src"]
 
 [tool.pytest.ini_options]
+# Test the working tree, not whatever copy happens to be installed.
+#
+# Without this, an import inside a test can resolve to site-packages, so the
+# suite validates an installed package while the source is edited.
+pythonpath = ["src"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]

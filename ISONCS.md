@@ -88,6 +88,45 @@ This matters for characters outside the Basic Multilingual Plane (above U+FFFF):
 
 The field name `"id"` is reserved in canonical serialization. If your data has an unrelated column named `"id"` that is not a reference key, canonical output will still hoist it first. Use a different name (e.g., `"_id"`, `"oid"`) if this behavior is unwanted.
 
+### Numbers
+
+ISON has **one integer-valued number**. A float that happens to be integral is
+written in integer form:
+
+| Value | Canonical bytes |
+| --- | --- |
+| integer `1` | `1` |
+| float `1.0` | `1` |
+| float `100.0` | `100` |
+| float `0.0` | `0` |
+| float `-0.0` | `-0.0` |
+| float `1.5` | `1.5` |
+| float `1.10` | `1.1` |
+
+This is not a formatting preference. In JavaScript `1.0` and `1` are the same
+value — `Object.is(1.0, 1)` is `true` — so no JavaScript program can hold a
+float that is distinguishable from the corresponding integer. A canonical form
+that distinguished them would be a promise ison-js and ison-ts could not keep,
+and the divergence would be silent: each implementation emitting bytes it
+considers correct, disagreeing with the others.
+
+The distinction is genuinely lost for languages whose model is richer than the
+format's. A Python `float(1.0)` round-trips through canonical ISON as `int(1)`.
+That is the cost of a form every implementation can reach, and it is the one
+being paid deliberately.
+
+**Negative zero is the exception, and the only one.** It is integral but has no
+integer form — `int(-0.0)` is `0`, which discards the sign. Every
+implementation *can* hold it, JavaScript included (`Object.is(-0, 0)` is
+`false`; the sign is lost only in `String(-0)`, which is a formatting bug rather
+than a limit). So `-0.0` stays a float and keeps its sign, and `-0.0` and `0.0`
+remain distinct documents.
+
+The same rendering must be used for the **canonical row sort key** as for
+emission. Using different renderings lets two implementations order the same
+rows differently while each emits correct bytes for its own ordering — a
+byte-identity failure that no single-implementation test can see.
+
 ### Representable Names
 
 A name that cannot be written and read back as itself has no canonical form, so serialization **rejects** it rather than emitting bytes that parse as something else.

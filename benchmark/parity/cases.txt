@@ -1,6 +1,7 @@
 annotations
 basic
 escapes
+float_integral
 header_lookalike
 missing_trailing
 multi_block

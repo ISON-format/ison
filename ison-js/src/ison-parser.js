@@ -366,6 +366,26 @@
         }
     }
 
+    /**
+     * Render a number in ISON's canonical numeric form.
+     *
+     * ISON has one integer-valued number: a float that happens to be integral
+     * renders as an integer. JavaScript gets this for free -- 1.0 and 1 are the
+     * same value here, which is precisely why the format defines it that way.
+     *
+     * Negative zero is the exception, and the only one. It is integral but has
+     * no integer form, and String(-0) is "0", which silently discards a sign
+     * JavaScript is perfectly capable of holding: Object.is(-0, 0) is false.
+     * Emitting "-0.0" keeps it, and keeps these bytes identical to the other
+     * six implementations.
+     */
+    function formatNumber(value) {
+        if (Object.is(value, -0)) {
+            return '-0.0';
+        }
+        return String(value);
+    }
+
     // =============================================================================
     // Tokenizer
     // =============================================================================
@@ -889,7 +909,7 @@
             }
 
             if (typeof value === 'number') {
-                return String(value);
+                return formatNumber(value);
             }
 
             if (typeof value === 'string') {
@@ -1798,7 +1818,7 @@
             }
 
             if (typeof value === 'number') {
-                return String(value);
+                return formatNumber(value);
             }
 
             if (typeof value === 'string') {

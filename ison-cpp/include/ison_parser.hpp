@@ -275,6 +275,29 @@ public:
 // values and flat keys containing dots round-trip correctly.
 namespace detail {
 
+// Render a double in ISON's canonical numeric form.
+//
+// ISON has one integer-valued number: a double that happens to be integral
+// renders as an integer, which the default ostringstream formatting already
+// does. The format defines it that way because JavaScript cannot do otherwise --
+// there 1.0 and 1 are the same value.
+//
+// Negative zero is the exception, and the only one. It is integral but has no
+// integer form, and the default formatting renders it "-0", which reads back as
+// the integer 0 and loses the sign. "-0.0" keeps it.
+//
+// Used for the canonical row sort key as well as for emission: if the two used
+// different renderings, two ports could order the same rows differently while
+// each emitted correct bytes.
+inline std::string format_double(double d) {
+    if (d == 0.0 && std::signbit(d)) {
+        return "-0.0";
+    }
+    std::ostringstream oss;
+    oss << d;
+    return oss.str();
+}
+
 inline bool name_char_forbidden(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
@@ -1170,11 +1193,7 @@ private:
             case ValueType::Null: return "";  // null values sort to end
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
-            case ValueType::Float: {
-                std::ostringstream oss;
-                oss << v.as_float();
-                return oss.str();
-            }
+            case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return v.as_string();
             case ValueType::Reference: {
                 std::shared_ptr<Reference> r = v.as_reference_ptr();
@@ -1280,11 +1299,7 @@ private:
             case ValueType::Null: return "null";
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
-            case ValueType::Float: {
-                std::ostringstream oss;
-                oss << v.as_float();
-                return oss.str();
-            }
+            case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return quote_if_needed(v.as_string());
             case ValueType::Reference: {
                 std::shared_ptr<Reference> r = v.as_reference_ptr();
@@ -1774,11 +1789,7 @@ private:
             case ValueType::Null: return "";  // null values sort to end
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
-            case ValueType::Float: {
-                std::ostringstream oss;
-                oss << v.as_float();
-                return oss.str();
-            }
+            case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return v.as_string();
             case ValueType::Reference: {
                 std::shared_ptr<Reference> r = v.as_reference_ptr();
@@ -1836,11 +1847,7 @@ private:
             case ValueType::Null: return "null";
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
-            case ValueType::Float: {
-                std::ostringstream oss;
-                oss << v.as_float();
-                return oss.str();
-            }
+            case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return quote_if_needed(v.as_string());
             case ValueType::Reference: {
                 std::shared_ptr<Reference> r = v.as_reference_ptr();

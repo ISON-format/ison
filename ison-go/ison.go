@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"sort"
@@ -201,7 +202,7 @@ func (v Value) ToISON() string {
 	case TypeInt:
 		return strconv.FormatInt(v.IntVal, 10)
 	case TypeFloat:
-		return strconv.FormatFloat(v.FloatVal, 'f', -1, 64)
+		return formatFloat(v.FloatVal)
 	case TypeString:
 		return quoteISONIfNeeded(v.StringVal)
 	case TypeReference:
@@ -214,6 +215,24 @@ func (v Value) ToISON() string {
 // MarshalJSON implements json.Marshaler for Value
 func (v Value) MarshalJSON() ([]byte, error) {
 	return json.Marshal(v.Interface())
+}
+
+// formatNumber renders a float in ISON's canonical numeric form.
+//
+// ISON has one integer-valued number: a float that happens to be integral
+// renders as an integer, which strconv.FormatFloat with precision -1 already
+// does. The format defines it that way because JavaScript cannot do otherwise --
+// there 1.0 and 1 are the same value.
+//
+// Negative zero is the exception, and the only one. It is integral but has no
+// integer form, and FormatFloat renders it "-0", which is read back as the
+// integer 0 and loses the sign. "-0.0" keeps it, and keeps these bytes
+// identical to the other six implementations.
+func formatFloat(f float64) string {
+	if f == 0 && math.Signbit(f) {
+		return "-0.0"
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
 // FieldInfo represents information about a field/column in an ISON block
@@ -1063,7 +1082,7 @@ func valueToString(v Value) string {
 	case TypeInt:
 		return strconv.FormatInt(v.IntVal, 10)
 	case TypeFloat:
-		return strconv.FormatFloat(v.FloatVal, 'f', -1, 64)
+		return formatFloat(v.FloatVal)
 	case TypeString:
 		return v.StringVal
 	case TypeReference:

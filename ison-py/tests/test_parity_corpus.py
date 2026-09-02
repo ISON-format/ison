@@ -158,3 +158,30 @@ def test_built_case_matches_verdict(case: str, mode: str) -> None:
         assert _classify(excinfo.value) == _read(err_path).strip()
     else:
         assert dump(from_dict(data)).rstrip("\n") == _read(out_path).rstrip("\n")
+
+
+def test_cases_manifest_matches_the_directory() -> None:
+    """cases.txt and the .ison files must list the same cases.
+
+    The corpus is discovered two ways: most implementations glob *.ison, but
+    ison-cpp targets C++11 and has no filesystem library, so it reads
+    cases.txt. When the two disagree the manifest reader silently tests fewer
+    cases and still reports success -- which is exactly what happened when
+    float_integral was added: six ports checked it, ison-cpp skipped it and
+    said "102/102 across 16 cases" while the others said 17.
+
+    A missing case is invisible in that report unless you compare the counts,
+    so compare them here instead.
+    """
+    manifest = CORPUS / "cases.txt"
+    if not manifest.exists():
+        pytest.skip("cases.txt not available")
+
+    listed = {line.strip() for line in _read(manifest).split("\n") if line.strip()}
+    present = {p.stem for p in CORPUS.glob("*.ison")}
+
+    assert listed == present, (
+        f"cases.txt and the corpus directory disagree.\n"
+        f"  only in cases.txt: {sorted(listed - present)}\n"
+        f"  only on disk     : {sorted(present - listed)}"
+    )

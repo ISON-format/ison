@@ -298,6 +298,26 @@ export function validateBlockName(kind: string, name: string): void {
   }
 }
 
+/**
+ * Render a number in ISON's canonical numeric form.
+ *
+ * ISON has one integer-valued number: a float that happens to be integral
+ * renders as an integer. TypeScript gets this for free -- 1.0 and 1 are the
+ * same value here, which is precisely why the format defines it that way.
+ *
+ * Negative zero is the exception, and the only one. It is integral but has no
+ * integer form, and `(-0).toString()` is "0", which silently discards a sign
+ * JavaScript is perfectly capable of holding: `Object.is(-0, 0)` is false.
+ * Emitting "-0.0" keeps it, and keeps these bytes identical to the other six
+ * implementations.
+ */
+export function formatNumber(value: number): string {
+  if (Object.is(value, -0)) {
+    return "-0.0";
+  }
+  return value.toString();
+}
+
 /** Validate every name a block will emit. */
 export function validateBlockNames(block: Block): void {
   validateBlockName(block.kind, block.name);
@@ -933,7 +953,7 @@ class Serializer {
       return value ? "true" : "false";
     }
     if (typeof value === "number") {
-      return value.toString();
+      return formatNumber(value);
     }
     if (value instanceof Reference) {
       validateReference(value);
@@ -1320,7 +1340,7 @@ class ISONLSerializer {
   private serializeValue(value: Value): string {
     if (value === null || value === undefined) return "null";
     if (typeof value === "boolean") return value ? "true" : "false";
-    if (typeof value === "number") return value.toString();
+    if (typeof value === "number") return formatNumber(value);
     if (value instanceof Reference) {
       validateReference(value, REFERENCE_FORBIDDEN_ISONL);
       return value.toIson();
