@@ -295,7 +295,19 @@ inline std::string format_double(double d) {
     }
     std::ostringstream oss;
     oss << d;
-    return oss.str();
+    std::string s = oss.str();
+    // A double renders as a float. The default formatting drops the ".0" from
+    // an integral value, so 1.0 came out as "1" and was read back as the
+    // integer 1 -- corrupting the value in transport, silently, between two
+    // systems that both believed they were speaking ISON.
+    if (s.find('.') == std::string::npos &&
+        s.find('e') == std::string::npos &&
+        s.find('E') == std::string::npos &&
+        s.find("inf") == std::string::npos &&
+        s.find("nan") == std::string::npos) {
+        s += ".0";
+    }
+    return s;
 }
 
 inline bool name_char_forbidden(char c) {

@@ -90,37 +90,39 @@ The field name `"id"` is reserved in canonical serialization. If your data has a
 
 ### Numbers
 
-ISON has **one integer-valued number**. A float that happens to be integral is
-written in integer form:
+**A float is written as a float.** `1.0` stays `1.0`; it does not collapse to `1`.
 
 | Value | Canonical bytes |
 | --- | --- |
 | integer `1` | `1` |
-| float `1.0` | `1` |
-| float `100.0` | `100` |
-| float `0.0` | `0` |
+| float `1.0` | `1.0` |
+| float `100.0` | `100.0` |
+| float `0.0` | `0.0` |
 | float `-0.0` | `-0.0` |
 | float `1.5` | `1.5` |
 | float `1.10` | `1.1` |
 
-This is not a formatting preference. In JavaScript `1.0` and `1` are the same
-value — `Object.is(1.0, 1)` is `true` — so no JavaScript program can hold a
-float that is distinguishable from the corresponding integer. A canonical form
-that distinguished them would be a promise ison-js and ison-ts could not keep,
-and the divergence would be silent: each implementation emitting bytes it
-considers correct, disagreeing with the others.
+This is not a stylistic choice. ISON is a transport, and a transport that turns
+a float into an integer corrupts data in flight: system A sends `1.0`, system B
+receives `1`, and nothing reports it. With several systems interoperating, that
+loss compounds silently and cannot be recovered downstream. A format may decline
+to express something; it may not quietly alter what it was given.
 
-The distinction is genuinely lost for languages whose model is richer than the
-format's. A Python `float(1.0)` round-trips through canonical ISON as `int(1)`.
-That is the cost of a form every implementation can reach, and it is the one
-being paid deliberately.
+The awkward case is JavaScript, where `Object.is(1.0, 1)` is `true` — a `number`
+cannot distinguish the two. **The parser can**, because the token matched the
+float pattern rather than the integer one, and ison-js and ison-ts keep that
+alongside the row rather than discarding it. So a document that arrives as ISON
+leaves as the same ISON, in every implementation.
 
-**Negative zero is the exception, and the only one.** It is integral but has no
-integer form — `int(-0.0)` is `0`, which discards the sign. Every
-implementation *can* hold it, JavaScript included (`Object.is(-0, 0)` is
-`false`; the sign is lost only in `String(-0)`, which is a formatting bug rather
-than a limit). So `-0.0` stays a float and keeps its sign, and `-0.0` and `0.0`
-remain distinct documents.
+The one thing JavaScript cannot do is **originate** a float `1.0`: a program
+writing `{v: 1.0}` in source has written the integer `1`, and ISON writes the
+integer, which is what the program actually holds. That is a limit on
+JavaScript-authored data, not an alteration of anyone else's — nothing in
+transit is changed.
+
+`-0.0` is written `-0.0` and never `-0` or `0`. Every implementation can hold it,
+JavaScript included — `Object.is(-0, 0)` is `false`, and the sign is lost only in
+`String(-0)`, which is a formatting bug rather than a limit.
 
 The same rendering must be used for the **canonical row sort key** as for
 emission. Using different renderings lets two implementations order the same

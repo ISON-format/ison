@@ -232,7 +232,15 @@ func formatFloat(f float64) string {
 	if f == 0 && math.Signbit(f) {
 		return "-0.0"
 	}
-	return strconv.FormatFloat(f, 'f', -1, 64)
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	// A float renders as a float. FormatFloat drops the ".0" from an integral
+	// value, so 1.0 came out as "1" and was read back as the integer 1 --
+	// corrupting the value in transport, silently, between two systems that
+	// both believed they were speaking ISON.
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
 }
 
 // FieldInfo represents information about a field/column in an ISON block

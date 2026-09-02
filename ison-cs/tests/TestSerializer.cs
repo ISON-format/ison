@@ -86,20 +86,13 @@ namespace IsonParser.Tests
             Assert.Equal("-7", ValueLine(("a", -7L)));
             Assert.Equal("3.14", ValueLine(("a", 3.14)));
 
-            // ISON has one integer-valued number: an integral double renders as
-            // an integer. This test used to assert the opposite -- a trailing
-            // ".0" matching Python's repr -- which ison-py and ison-cs could
-            // produce and the other five could not. In JavaScript 1.0 and 1 are
-            // the same value, so ".0" was a promise two implementations kept and
-            // five broke, silently.
-            Assert.Equal("1", ValueLine(("a", 1.0)));
-            Assert.Equal("-2", ValueLine(("a", -2.0)));
-            Assert.Equal("100", ValueLine(("a", 100.0)));
-            Assert.Equal("0", ValueLine(("a", 0.0)));
-
-            // Negative zero is the one integral double that never normalises:
-            // it has no integer form, and every implementation can hold and
-            // render it, so the sign is kept rather than discarded.
+            // A double renders as a float, ".0" and all. Collapsing 1.0 to 1
+            // would corrupt data in transport: a float sent by one system would
+            // arrive as an integer at the next, silently.
+            Assert.Equal("1.0", ValueLine(("a", 1.0)));
+            Assert.Equal("-2.0", ValueLine(("a", -2.0)));
+            Assert.Equal("100.0", ValueLine(("a", 100.0)));
+            Assert.Equal("0.0", ValueLine(("a", 0.0)));
             Assert.Equal("-0.0", ValueLine(("a", -0.0)));
         }
 

@@ -357,9 +357,8 @@ namespace IsonParser
             if (double.IsPositiveInfinity(d)) return "inf";
             if (double.IsNegativeInfinity(d)) return "-inf";
 
-            // Negative zero first: it is integral but has no integer form, and
-            // "R" renders it "-0", which reads back as the integer 0 and loses
-            // the sign. It is the one float that never normalises.
+            // Negative zero first: "R" renders it "-0", which reads back as the
+            // integer 0 and loses the sign.
             if (d == 0.0 && double.IsNegative(d))
             {
                 return "-0.0";
@@ -372,11 +371,15 @@ namespace IsonParser
                 return s.Replace("E", "e");
             }
 
-            // No ".0" is appended. ISON has one integer-valued number: a double
-            // that happens to be integral renders as an integer. The format
-            // defines it that way because JavaScript cannot do otherwise --
-            // there 1.0 and 1 are the same value -- so appending ".0" here made
-            // ison-cs and ison-py emit bytes the other five could not match.
+            // A double renders as a float, ".0" and all. ISON is a transport,
+            // and a transport that turns a float into an integer corrupts data
+            // in flight: system A sends 1.0, system B receives 1, and nothing
+            // reports it.
+            if (s.IndexOf('.') < 0)
+            {
+                s += ".0";
+            }
+
             return s;
         }
 

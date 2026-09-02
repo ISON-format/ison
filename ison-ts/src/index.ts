@@ -311,12 +311,52 @@ export function validateBlockName(kind: string, name: string): void {
  * Emitting "-0.0" keeps it, and keeps these bytes identical to the other six
  * implementations.
  */
-export function formatNumber(value: number): string {
+export function formatNumber(value: number, isFloat = false): string {
   if (Object.is(value, -0)) {
     return "-0.0";
   }
-  return value.toString();
+  const s = value.toString();
+  if (isFloat && !/[.eE]/.test(s)) {
+    return s + ".0";
+  }
+  return s;
 }
+
+/**
+ * Fields whose value was parsed from float syntax.
+ *
+ * A JavaScript number cannot distinguish the float 1.0 from the integer 1 --
+ * Object.is(1.0, 1) is true -- but the parser can: the token matched the float
+ * pattern rather than the integer one. Discarding that made ISON corrupt data
+ * in transport, turning a float sent by one system into an integer at the next,
+ * silently. So it is kept.
+ *
+ * Stored as a non-enumerable Symbol property on the row object, so row.v is
+ * still a plain number and Object.keys, JSON.stringify and spread are all
+ * unaffected. It rides on the row's identity and survives the canonical sort.
+ *
+ * It records only what was parsed. A row built in code holds whatever
+ * TypeScript holds: `{v: 1.0}` is an integer here, and is written as one.
+ */
+const FLOAT_FIELDS = Symbol("isonFloatFields");
+
+export function markFloatField(row: Row, field: string): void {
+  const holder = row as unknown as Record<symbol, Set<string> | undefined>;
+  if (!holder[FLOAT_FIELDS]) {
+    Object.defineProperty(row, FLOAT_FIELDS, {
+      value: new Set<string>(), enumerable: false, writable: true, configurable: true,
+    });
+  }
+  holder[FLOAT_FIELDS]!.add(field);
+}
+
+export function isFloatField(row: Row | undefined, field: string): boolean {
+  if (!row) return false;
+  const holder = row as unknown as Record<symbol, Set<string> | undefined>;
+  return !!holder[FLOAT_FIELDS]?.has(field);
+}
+
+const FLOAT_TOKEN = /^-?\d+\.\d+$/;
 
 /** Validate every name a block will emit. */
 export function validateBlockNames(block: Block): void {
@@ -507,6 +547,12 @@ class Parser {
       for (let i = 0; i < block.fields.length; i++) {
         row[block.fields[i]] =
           i < tokens.length ? this.parseValue(tokens[i].token, tokens[i].wasQuoted) : null;
+        // Remember that this cell came from float syntax; a number cannot
+        // carry it and the writer needs it to emit "1.0".
+        if (i < tokens.length && !tokens[i].wasQuoted &&
+            FLOAT_TOKEN.test(tokens[i].token)) {
+          markFloatField(row, block.fields[i]);
+        }
       }
 
       if (inSummary) {
@@ -923,7 +969,7 @@ class Serializer {
     for (const row of [...block.rows, ...block.summaryRows]) {
       for (let i = 0; i < block.fields.length; i++) {
         const value = row[block.fields[i]];
-        const str = this.serializeValue(value);
+        const str = this.serializeValue(value, isFloatField(row, block.fields[i]));
         widths[i] = Math.max(widths[i], str.length);
       }
     }
@@ -935,7 +981,7 @@ class Serializer {
     const values: string[] = [];
 
     for (let i = 0; i < fields.length; i++) {
-      let str = this.serializeValue(row[fields[i]]);
+      let str = this.serializeValue(row[fields[i]], isFloatField(row, fields[i]));
       if (this.alignColumns && widths.length > 0 && i < fields.length - 1) {
         str = str.padEnd(widths[i]);
       }
@@ -945,7 +991,7 @@ class Serializer {
     return values.join(this.delimiter);
   }
 
-  private serializeValue(value: Value): string {
+  private serializeValue(value: Value, isFloat = false): string {
     if (value === null || value === undefined) {
       return "null";
     }
@@ -953,7 +999,7 @@ class Serializer {
       return value ? "true" : "false";
     }
     if (typeof value === "number") {
-      return formatNumber(value);
+      return formatNumber(value, isFloat);
     }
     if (value instanceof Reference) {
       validateReference(value);
@@ -1056,7 +1102,7 @@ class Serializer {
       const values: string[] = [];
       for (const field of sortedFields) {
         const value = row[field];
-        values.push(this.serializeValue(value));
+        values.push(this.serializeValue(value, isFloatField(row, field)));
       }
       lines.push(values.join(' ').trimEnd());
     }
@@ -1068,7 +1114,7 @@ class Serializer {
         const values: string[] = [];
         for (const field of block.fields) {
           const value = row[field];
-          values.push(this.serializeValue(value));
+          values.push(this.serializeValue(value, isFloatField(row, field)));
         }
         lines.push(values.join(' ').trimEnd());
       }
@@ -1164,6 +1210,12 @@ class ISONLParser {
       for (let i = 0; i < block.fields.length; i++) {
         row[block.fields[i]] =
           i < values.length ? this.parseValue(values[i].token, values[i].wasQuoted) : null;
+        // Remember that this cell came from float syntax; a number cannot
+        // carry it and the writer needs it to emit "1.0".
+        if (i < values.length && !values[i].wasQuoted &&
+            FLOAT_TOKEN.test(values[i].token)) {
+          markFloatField(row, block.fields[i]);
+        }
       }
       block.rows.push(row);
     }
@@ -1329,7 +1381,7 @@ class ISONLSerializer {
       const fields = block.fieldInfo.map(fi => fi.type ? `${fi.name}:${fi.type}` : fi.name).join(" ");
 
       for (const row of block.rows) {
-        const values = block.fields.map(f => this.serializeValue(row[f])).join(" ");
+        const values = block.fields.map(f => this.serializeValue(row[f], isFloatField(row, f))).join(" ");
         lines.push(`${header}|${fields}|${values}`);
       }
     }
@@ -1337,10 +1389,10 @@ class ISONLSerializer {
     return lines.join("\n");
   }
 
-  private serializeValue(value: Value): string {
+  private serializeValue(value: Value, isFloat = false): string {
     if (value === null || value === undefined) return "null";
     if (typeof value === "boolean") return value ? "true" : "false";
-    if (typeof value === "number") return formatNumber(value);
+    if (typeof value === "number") return formatNumber(value, isFloat);
     if (value instanceof Reference) {
       validateReference(value, REFERENCE_FORBIDDEN_ISONL);
       return value.toIson();
@@ -1408,7 +1460,7 @@ class ISONLSerializer {
       const sortedRows = sortRowsCanonical(block.rows, sortedFields);
 
       for (const row of sortedRows) {
-        const values = sortedFields.map(f => this.serializeValue(row[f])).join(" ");
+        const values = sortedFields.map(f => this.serializeValue(row[f], isFloatField(row, f))).join(" ");
         lines.push(`${header}|${fieldsStr}|${values}`);
       }
     }

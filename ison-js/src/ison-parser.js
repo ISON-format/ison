@@ -379,11 +379,56 @@
      * Emitting "-0.0" keeps it, and keeps these bytes identical to the other
      * six implementations.
      */
-    function formatNumber(value) {
+    /**
+     * Fields whose value was parsed from float syntax.
+     *
+     * A JavaScript Number cannot distinguish the float 1.0 from the integer 1
+     * -- Object.is(1.0, 1) is true -- but the *parser* can: the token matched
+     * FLOAT_PATTERN rather than INTEGER_PATTERN. Discarding that made ISON
+     * corrupt data in transport, turning a float sent by one system into an
+     * integer at the next, silently. So it is kept.
+     *
+     * Stored as a non-enumerable Symbol property on the row object, which means
+     * row.v is still a plain number and Object.keys, JSON.stringify and spread
+     * are all unaffected. It rides on the row's identity, so it survives the
+     * canonical row sort.
+     *
+     * It records only what was parsed. A row built in code holds whatever
+     * JavaScript holds: `{v: 1.0}` is an integer here, and is written as one,
+     * because that is what it is.
+     */
+    const FLOAT_FIELDS = Symbol('isonFloatFields');
+
+    function markFloatField(row, field) {
+        if (!row[FLOAT_FIELDS]) {
+            Object.defineProperty(row, FLOAT_FIELDS, {
+                value: new Set(), enumerable: false, writable: true, configurable: true,
+            });
+        }
+        row[FLOAT_FIELDS].add(field);
+    }
+
+    function isFloatField(row, field) {
+        return !!(row && row[FLOAT_FIELDS] && row[FLOAT_FIELDS].has(field));
+    }
+
+    /**
+     * Render a number in ISON's canonical numeric form.
+     *
+     * `isFloat` says whether this value is known to be a float. When it is, an
+     * integral value keeps its ".0" so it reads back as a float. Negative zero
+     * is always written "-0.0": String(-0) is "0", which drops a sign
+     * JavaScript is perfectly capable of holding (Object.is(-0, 0) is false).
+     */
+    function formatNumber(value, isFloat) {
         if (Object.is(value, -0)) {
             return '-0.0';
         }
-        return String(value);
+        const s = String(value);
+        if (isFloat && !/[.eE]/.test(s)) {
+            return s + '.0';
+        }
+        return s;
     }
 
     // =============================================================================
@@ -726,6 +771,14 @@
                 } else {
                     row[fieldName] = value;
                 }
+
+                // Remember that this cell came from float syntax. A Number
+                // cannot carry it and the writer needs it to emit "1.0".
+                if (i < rawTokens.length &&
+                    typeof value === 'number' &&
+                    TypeInferrer.FLOAT_PATTERN.test(rawTokens[i])) {
+                    markFloatField(row, fieldName);
+                }
             }
 
             return row;
@@ -826,7 +879,7 @@
                 for (let i = 0; i < block.fields.length; i++) {
                     const field = block.fields[i];
                     const value = Serializer._getNestedValue(row, field);
-                    let strValue = Serializer._valueToISON(value);
+                    let strValue = Serializer._valueToISON(value, isFloatField(row, field));
 
                     if (colWidths) {
                         strValue = strValue.padEnd(colWidths[i]);
@@ -853,7 +906,7 @@
                 for (let i = 0; i < block.fields.length; i++) {
                     const field = block.fields[i];
                     const value = Serializer._getNestedValue(row, field);
-                    const strValue = Serializer._valueToISON(value);
+                    const strValue = Serializer._valueToISON(value, isFloatField(row, field));
                     widths[i] = Math.max(widths[i], strValue.length);
                 }
             }
@@ -894,7 +947,7 @@
             return current;
         }
 
-        static _valueToISON(value) {
+        static _valueToISON(value, isFloat = false) {
             if (value === null || value === undefined) {
                 return 'null';
             }
@@ -909,7 +962,7 @@
             }
 
             if (typeof value === 'number') {
-                return formatNumber(value);
+                return formatNumber(value, isFloat);
             }
 
             if (typeof value === 'string') {
@@ -1063,7 +1116,7 @@
                 const values = [];
                 for (const field of sortedFields) {
                     const value = Serializer._getNestedValue(row, field);
-                    const strValue = Serializer._valueToISON(value);
+                    const strValue = Serializer._valueToISON(value, isFloatField(row, field));
                     values.push(strValue);
                 }
                 lines.push(values.join(' ').trimEnd());
@@ -1792,7 +1845,7 @@
                     const values = [];
                     for (const field of block.fields) {
                         const value = row[field];
-                        values.push(ISONLSerializer._valueToISONL(value));
+                        values.push(ISONLSerializer._valueToISONL(value, isFloatField(row, field)));
                     }
 
                     const valuesStr = values.join(' ');
@@ -1803,7 +1856,7 @@
             return lines.join('\n');
         }
 
-        static _valueToISONL(value) {
+        static _valueToISONL(value, isFloat = false) {
             if (value === null || value === undefined) {
                 return 'null';
             }
@@ -1818,7 +1871,7 @@
             }
 
             if (typeof value === 'number') {
-                return formatNumber(value);
+                return formatNumber(value, isFloat);
             }
 
             if (typeof value === 'string') {
@@ -1954,7 +2007,7 @@
                     const values = [];
                     for (const field of sortedFields) {
                         const value = row[field];
-                        values.push(ISONLSerializer._valueToISONL(value));
+                        values.push(ISONLSerializer._valueToISONL(value, isFloatField(row, field)));
                     }
 
                     const valuesStr = values.join(' ');

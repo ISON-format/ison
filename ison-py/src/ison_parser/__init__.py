@@ -213,27 +213,18 @@ class Document:
 def _format_number(value) -> str:
     """Render an int or float in ISON's canonical numeric form.
 
-    ISON has one integer-valued number. A float that happens to be integral
-    normalises to integer form, because that is the only rendering every
-    implementation can produce: in JavaScript ``1.0`` and ``1`` are the same
-    value -- ``Object.is(1.0, 1)`` is true -- so a format promising to
-    distinguish them would be making a promise ison-js and ison-ts cannot keep,
-    and the divergence would be silent.
+    A float renders as a float: 1.0 stays "1.0". ISON is a transport, and a
+    transport that turns a float into an integer corrupts data in flight --
+    system A sends 1.0, system B receives 1, and nothing reports it. That is
+    unacceptable regardless of how convenient the collapsed form would be.
 
-    Negative zero is the exception, and the only one. It is integral but has no
-    integer form: ``int(-0.0)`` is ``0``, which discards the sign. JavaScript
-    holds -0 perfectly well (``Object.is(-0, 0)`` is false), so the sign is
-    preservable everywhere and is preserved -- ``-0.0`` stays a float.
+    Python's str() already does this correctly, including for -0.0. The
+    function exists so that the canonical row sort key and emission share one
+    renderer: if they diverged, two implementations could order the same rows
+    differently while each emitted correct bytes for its own ordering.
     """
     if isinstance(value, bool):          # bool is an int subclass in Python
         return 'true' if value else 'false'
-    if isinstance(value, float):
-        if value != value or value in (float('inf'), float('-inf')):
-            return str(value)
-        if value == 0.0 and math.copysign(1.0, value) < 0:
-            return '-0.0'
-        if value.is_integer():
-            return str(int(value))
     return str(value)
 
 

@@ -1470,7 +1470,15 @@ fn format_float(f: f64) -> String {
     if f == 0.0 && f.is_sign_negative() {
         return "-0.0".to_string();
     }
-    f.to_string()
+    let s = f.to_string();
+    // A float renders as a float. `to_string` drops the ".0" from an integral
+    // value, so 1.0 came out as "1" and was read back as the integer 1 --
+    // corrupting the value in transport, silently, between two systems that
+    // both believed they were speaking ISON.
+    if !s.contains(['.', 'e', 'E', 'N', 'i']) {
+        return format!("{}.0", s);
+    }
+    s
 }
 
 /// Characters a block kind or name may not contain, plus the two more that a
