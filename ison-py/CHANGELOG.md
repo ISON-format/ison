@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.2.0] - 2026-09-03
+
+> **Canonical bytes change.** Documents containing integral floats serialize
+> differently than in 1.1.x. Anything storing ISONCS hashes will see them move
+> once. This is the fix, not a regression: the previous output disagreed between
+> implementations.
+
+### Fixed
+
+- **Integral Floats Were Not Portable (CRITICAL)**: an input of `1.0` produced three different canonical outputs across the family. ison-py and ison-cs emitted `1.0`; ison-go, ison-rust and ison-cpp emitted `1`; ison-js and ison-ts emitted `1` and turned `-0.0` into `0`. Byte-identity was broken for any document containing a float with no fractional part, and the parity corpus could not see it -- its types case uses `3.14` and `-2.5`, so no integral float was ever tested. A float is now written as a float in all seven: `1.0` stays `1.0`.
+- **`-0.0` Kept Its Sign**: negative zero is written `-0.0`, never `-0` or `0`. Every implementation can hold it -- JavaScript included, where `Object.is(-0, 0)` is `false` and the sign was being lost only in formatting.
+- **Sort Key And Emission Disagreed**: the canonical row sort key rendered a value differently from the way it was emitted, while the other six implementations sort on their emitted form. ison-py could therefore order rows differently from every other port while each emitted correct bytes for its own ordering -- a byte-identity failure no single-implementation test can see. Both now share one renderer.
+
+### Fixed (testing)
+
+- **The Test Suite Was Not Testing This Package**: pytest resolved `ison_parser` to `site-packages`, so the suite validated an installed copy while the source was edited. It passed because the installed copy happened to be recent enough to agree. `pythonpath = ["src"]` now pins it to the working tree.
+
+### Why floats are not collapsed to integers
+
+An earlier attempt went the other way: render `1.0` as `1`, on the argument that
+JavaScript cannot distinguish the two and so no canonical form should promise it.
+That was wrong. JavaScript cannot *originate* a float `1.0` -- writing
+`{v: 1.0}` in source produces the integer `1` -- but on the transport path the
+information is present and was merely being discarded. Collapsing floats would
+mean one system sending `1.0` and the next receiving `1`, with nothing reporting
+it, compounding silently across every hop. A format may decline to express
+something; it may not quietly alter what it was handed.
+
+
 ## [1.1.0] - 2026-08-05
 
 > **Breaking.** Serialization now rejects block and field names that cannot be

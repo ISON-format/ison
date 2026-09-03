@@ -9,7 +9,7 @@
  * Compatibility: C++11 and later (auto-detects C++17 for std::optional)
  *
  * @author Mahesh Vaikri
- * @version 1.1.0
+ * @version 1.2.0
  */
 
 #ifndef ISON_PARSER_HPP
@@ -38,7 +38,7 @@
 namespace ison {
 
 // Version info
-static const char* VERSION = "1.1.2";
+static const char* VERSION = "1.2.0";
 
 } // namespace ison
 
@@ -48,8 +48,8 @@ static const char* VERSION = "1.1.2";
 // behavioural mismatch instead of a build failure. ison-graph-cpp gates on
 // these.
 #define ISON_VERSION_MAJOR 1
-#define ISON_VERSION_MINOR 1
-#define ISON_VERSION_PATCH 2
+#define ISON_VERSION_MINOR 2
+#define ISON_VERSION_PATCH 0
 
 namespace ison {
 

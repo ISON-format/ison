@@ -12,7 +12,7 @@ import (
 )
 
 func TestVersion(t *testing.T) {
-	assert.Equal(t, "1.1.0", Version)
+	assert.Equal(t, "1.2.0", Version)
 }
 
 func TestParseSimpleTable(t *testing.T) {

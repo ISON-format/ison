@@ -23,7 +23,7 @@ Usage:
     doc = loads_isonl(isonl_text)
 
 Author: Mahesh Vaikri
-Version: 1.1.0
+Version: 1.2.0
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from functools import lru_cache
 from typing import Any, Optional, Generator
 from pathlib import Path
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __author__ = "Mahesh Vaikri"
 
 # =============================================================================

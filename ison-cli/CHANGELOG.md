@@ -2,6 +2,15 @@
 
 All notable changes to the ISON command-line tool will be documented in this file.
 
+## [1.1.0] - 2026-09-03
+
+> **Output change.** `ison fmt` and `ison convert` now write integral floats as
+> floats (`1.0`, not `1`), matching every other ISON implementation.
+
+### Changed
+
+- **Dependency floor raised to `ison-py>=1.2.0`**: 1.2.0 makes integral floats portable. Before it, a float passing through the CLI could arrive at the next system as an integer, silently, because the underlying parser rendered it without a decimal point. Since the CLI serializes on the user's behalf, resolving to an older parser would reintroduce that.
+
 ## [1.0.1] - 2026-08-06
 
 ### Fixed
