@@ -1,5 +1,15 @@
 name: Publish Rust Packages
 
+# isonantic-rs is not published from here. Validation was merged into the
+# parser packages, so the crate is frozen at 1.0.0 and every run tried to
+# republish an unchanged version -- crates.io refuses that ("crate
+# isonantic-rs@1.0.0 already exists on crates.io index"), which failed the whole
+# workflow after ison-rs had already published successfully. The other
+# deprecated packages -- isonantic (Python), isonantic-ts, isonantic-go -- were
+# already excluded from release-all for the same reason; this one was missed.
+#
+# If it ever needs a final deprecation release, publish it by hand.
+
 on:
   workflow_dispatch:
     inputs:
@@ -11,7 +21,6 @@ on:
         options:
           - all
           - ison-rust
-          - isonantic-rust
       dry_run:
         description: 'Dry run (no actual publish)'
         required: false
@@ -51,43 +60,4 @@ jobs:
       - name: Dry run
         if: ${{ inputs.dry_run == true }}
         working-directory: ison-rust
-        run: cargo publish --dry-run
-
-  publish-isonantic-rust:
-    name: Publish isonantic-rust
-    runs-on: ubuntu-latest
-    needs: publish-ison-rust
-    if: ${{ always() && (inputs.packages == 'all' || inputs.packages == 'isonantic-rust') }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Wait for crates.io propagation
-        if: ${{ inputs.packages == 'all' && inputs.dry_run != true }}
-        run: sleep 60
-
-      - name: Run tests
-        working-directory: isonantic-rust
-        run: cargo test --all-features
-
-      - name: Check package
-        working-directory: isonantic-rust
-        run: cargo package --list
-
-      - name: Publish to crates.io
-        if: ${{ inputs.dry_run != true }}
-        working-directory: isonantic-rust
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish
-
-      - name: Dry run
-        if: ${{ inputs.dry_run == true }}
-        working-directory: isonantic-rust
         run: cargo publish --dry-run

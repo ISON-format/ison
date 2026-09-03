@@ -11,8 +11,14 @@ name: Release All Packages
 #   otherwise                   -> PUBLISH
 #
 # Deprecated packages are excluded entirely: isonantic (Python), isonantic-ts,
-# isonantic-go -- all merged into their parser packages. Publish a final
-# deprecation release manually via the per-ecosystem workflows if ever needed.
+# isonantic-go and isonantic-rs -- all merged into their parser packages.
+# Publish a final deprecation release by hand if ever needed.
+#
+# isonantic-rs was the one that stayed wired in, and it failed every release:
+# frozen at 1.0.0, so cargo refused to republish it ("crate isonantic-rs@1.0.0
+# already exists on crates.io index") and took the workflow red *after* ison-rs
+# had published successfully -- a red run with nothing wrong and nothing to
+# retry.
 #
 # Not covered here (released separately): ison-go / isonantic-go (git tags),
 # ison-cpp / isonantic-cpp (header-only, no registry), ison-cs (NuGet),
@@ -43,7 +49,6 @@ jobs:
       ison_ts: ${{ steps.check.outputs.ison_ts }}
       ison_py: ${{ steps.check.outputs.ison_py }}
       ison_rs: ${{ steps.check.outputs.ison_rs }}
-      isonantic_rs: ${{ steps.check.outputs.isonantic_rs }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -117,7 +122,6 @@ jobs:
           check ison_ts      ison-ts        npm    ison-ts      "$(npm_version ison-ts)"
           check ison_py      ison-py        pypi   ison-py      "$(toml_version ison-py/pyproject.toml)"
           check ison_rs      ison-rust      crates ison-rs      "$(toml_version ison-rust/Cargo.toml)"
-          check isonantic_rs isonantic-rust crates isonantic-rs "$(toml_version isonantic-rust/Cargo.toml)"
 
           if [ "$FAIL" -ne 0 ]; then
             {
@@ -284,31 +288,6 @@ jobs:
   # ===========================================
   # PHASE 3: Publish Dependent Packages
   # ===========================================
-  publish-rust-dependent:
-    name: Publish Crates.io Dependent (isonantic-rs)
-    runs-on: ubuntu-latest
-    needs: [preflight, publish-rust-base]
-    if: ${{ always() && !failure() && !cancelled() && needs.preflight.outputs.isonantic_rs == 'publish' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Wait for crates.io propagation
-        if: ${{ inputs.dry_run != true && needs.preflight.outputs.ison_rs == 'publish' }}
-        run: sleep 60
-
-      - name: Publish isonantic-rs
-        working-directory: isonantic-rust
-        run: |
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            cargo publish --dry-run
-          else
-            cargo publish
-          fi
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
   # ===========================================
   # PHASE 4: Create Release
   # ===========================================
@@ -320,7 +299,7 @@ jobs:
     # accessible by integration" *after* every package has already published.
     permissions:
       contents: write
-    needs: [publish-npm-base, publish-python-base, publish-rust-base, publish-rust-dependent]
+    needs: [publish-npm-base, publish-python-base, publish-rust-base]
     if: ${{ always() && !failure() && !cancelled() && inputs.dry_run != true }}
     steps:
       - uses: actions/checkout@v4
@@ -383,7 +362,7 @@ jobs:
   summary:
     name: Release Summary
     runs-on: ubuntu-latest
-    needs: [preflight, publish-npm-base, publish-python-base, publish-rust-base, publish-rust-dependent]
+    needs: [preflight, publish-npm-base, publish-python-base, publish-rust-base]
     if: always()
     steps:
       - name: Summary
