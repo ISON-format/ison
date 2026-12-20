@@ -259,19 +259,22 @@ public:
 //
 // Names from loads() are safe by construction - the parser could not have
 // produced them otherwise - with one exception: a header can carry whitespace
-// other than space and tab inside a name ("id a\u00a0b"), which is refused
-// because it is not portable. These rules exist for the other path: a Document
+// other than space and tab in a name ("t\u3000 id", "id a\u00a0b"), and that
+// name is refused below. These rules exist for the other path: a Document
 // built in code whose names never had to survive a parse.
 //
 // Each forbidden character is one the reader gives a meaning to:
 //
-//   whitespace   as is_ison_whitespace defines it: the field header is
-//                whitespace-separated, so "first name" reads back as two
-//                fields; newline and CR end the header line; and every other
-//                reader trims the line with a Unicode-aware trim, so
-//                whitespace such as U+3000 at either end of it is lost.
-//                Refused anywhere in a name, not only at its ends, because
-//                some readers split the header on Unicode whitespace.
+//   whitespace   as is_ison_whitespace defines it. Space and tab separate the
+//                field header, so "first name" reads back as two fields;
+//                newline and CR end the header line. Other whitespace at a
+//                name's edge parses, but every other reader trims the line
+//                with a Unicode-aware trim, so it is lost when that name lands
+//                last on the header line - and canonical sorting, not the
+//                author, decides which name that is. Edge whitespace must
+//                therefore be refused. Internal whitespace is refused too, for
+//                a simple rule and because the ison-ts ISONL reader splits
+//                fields on \s+.
 //   ':'          separates a field name from its type ("id:int")
 //   '|'          the ISONL field delimiter
 //   '#'          a comment, but only line-initial - "a#b" is unambiguous and
@@ -320,6 +323,13 @@ inline std::string format_double(double d) {
 // Decode the UTF-8 sequence starting at s[i] into a code point, and set len to
 // its length in bytes. A malformed or truncated sequence decodes as its lead
 // byte with length 1, so scanning always moves forward.
+//
+// That means a lone continuation byte in invalid UTF-8 decodes as a code point
+// in U+0080..U+00BF, and 0x85 and 0xA0 then count as whitespace (U+0085 and
+// U+00A0), so the value gets quoted. Quoting more than necessary is harmless,
+// and the bytes are passed through unchanged. Invalid input is the only case
+// where the ports can differ: Go decodes such a byte as U+FFFD, which is not
+// whitespace, and so does not quote it.
 inline uint32_t utf8_decode(const std::string& s, size_t i, size_t& len) {
     unsigned char c = static_cast<unsigned char>(s[i]);
     size_t need;

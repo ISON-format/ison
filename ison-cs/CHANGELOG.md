@@ -16,7 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- **Names Holding Unicode Whitespace Are Refused**: a header is trimmed like a row, so a field named `t\u3000` written last read back as `t`. A field name, block kind or block name holding any whitespace in the set above now raises `IsonNameException`, as a name holding a space already did. Whitespace inside a name is refused too, not only at its ends, because some readers split the header on Unicode whitespace. Unlike the 1.1.0 rule this can refuse a name that was parsed: a header such as `id a\u00a0b` reads, and now cannot be written back.
+- **Names Holding Unicode Whitespace Are Refused**: a header is trimmed like a row, so a field named `t\u3000` written last read back as `t`. A field name, block kind or block name holding any whitespace in the set above now raises `IsonNameException`, as a name holding a space already did. Whitespace at a name's edge parses, but is lost when that name lands last on the header line, and canonical sorting decides where that is, so edge whitespace must be refused. Internal whitespace is refused too, for a simple rule and because the ison-ts ISONL reader splits fields on `\s+`. Unlike the 1.1.0 rule this can refuse a name that was parsed: headers such as `t\u3000 id` (where `t\u3000` is not last) and `id a\u00a0b` read, and now cannot be written back.
 
 ## [1.2.0] - 2026-09-03
 

@@ -33,8 +33,8 @@ A deterministic serialization contract for ISON documents, producing byte-identi
    - Single-space delimiter (no custom delimiters, no alignment)
    - No comments or extra whitespace
    - UTF-8 encoding
-   - Quoting rules identical to `dumps()` (whitespace as defined under [Whitespace](#whitespace), pipe, quote, backslash, leading `#`, leading `---`, header-shaped values, empty strings)
-   - ISONL variant: `dumps_canonical_isonl()` applies identical canonical rules to ISONL format
+   - Quoting rules identical to `dumps()` (whitespace as defined under [Whitespace](#whitespace), quote, backslash, leading `#`, leading `---`, header-shaped values, empty strings)
+   - ISONL variant: `dumps_canonical_isonl()` applies the same canonical rules to ISONL format, and the same quoting plus the pipe, except that a leading `---` and header-shaped values stay bare — every ISONL line carries its own envelope and ISONL has no summary separator (see [Whitespace](#whitespace))
 
 5. **Idempotent over input order:**
    - Parsing canonical ISON and re-serializing canonically produces identical bytes
@@ -161,13 +161,13 @@ and `---x` in four of them. ISONL has no separator, so it does not quote these.
 
 A name that cannot be written and read back as itself has no canonical form, so serialization **rejects** it rather than emitting bytes that parse as something else.
 
-Names obtained by parsing are representable — the parser could not have produced an unrepresentable one — with one exception: a header can carry [whitespace](#whitespace) other than space and tab inside a name (`id a\u00a0b`). Such a name is refused, because some readers split the header on Unicode whitespace, so a document holding one can be read but not written back. Otherwise the rule applies to the other path: a document built in code, whose names never had to survive a parse.
+Names obtained by parsing are representable — the parser could not have produced an unrepresentable one — with one exception: a header can carry [whitespace](#whitespace) other than space and tab in a name, at its edge when it is not the last token (`t\u3000 id` reads as `['t\u3000', 'id']`) or inside it (`id a\u00a0b`). Such a name is refused, so a document holding one can be read but not written back. Otherwise the rule applies to the other path: a document built in code, whose names never had to survive a parse.
 
 **Field names** may not contain:
 
 | Character | Why |
 | --- | --- |
-| [whitespace](#whitespace), anywhere in the name | the field header is whitespace-separated, so `first name` reads back as two fields; newline and CR end the header line; every reader trims the line, so `t\u3000` written last reads back as `t`; and some readers split the header on Unicode whitespace |
+| [whitespace](#whitespace), anywhere in the name | space and tab separate the header, so `first name` reads back as two fields; newline and CR end the header line. Other whitespace at a name's edge parses, but is lost when that name lands last on the header line (canonical sorting decides where), so `t\u3000` written last reads back as `t` — edge whitespace must be refused. Internal whitespace is refused too, for a simple rule and because the ison-ts ISONL reader splits fields on `\s+` |
 | `:` | separates a field name from its type (`id:int`) |
 | `\|` | the ISONL field delimiter |
 

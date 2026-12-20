@@ -1502,23 +1502,24 @@ fn format_float(f: f64) -> String {
 ///
 /// Names from `loads` are safe by construction - the parser could not have
 /// produced them otherwise - with one exception: a header can carry whitespace
-/// other than space and tab inside a name (`id a\u{a0}b`), which is refused
-/// because it is not portable. These rules exist for the other path: a Document
-/// built in code whose names never had to survive a parse.
+/// other than space and tab in a name (`t\u{3000} id`, `id a\u{a0}b`), and
+/// that name is refused below. These rules exist for the other path: a
+/// Document built in code whose names never had to survive a parse.
 ///
 /// Each forbidden character is one the reader gives a meaning to:
 ///
-/// - whitespace, as `is_ison_whitespace` defines it: the field header is
-///   whitespace-separated, so `first name` reads back as two fields; newline
-///   and CR end the header line; and every reader trims the line, so
-///   whitespace such as U+3000 at either end of it is lost
+/// - whitespace, as `is_ison_whitespace` defines it. Space and tab separate
+///   the field header, so `first name` reads back as two fields; newline and
+///   CR end the header line. Other whitespace at a name's edge parses, but
+///   every reader trims the line, so it is lost when that name lands last on
+///   the header line - and canonical sorting, not the author, decides which
+///   name that is. Edge whitespace must therefore be refused. Internal
+///   whitespace is refused too, for a simple rule and because the ison-ts
+///   ISONL reader splits fields on \s+.
 /// - `:`: separates a field name from its type (`id:int`)
 /// - `|`: the ISONL field delimiter
 /// - `#`: a comment, but only line-initial - `a#b` is unambiguous and stays
 ///   legal, so that is a prefix rule below rather than a character listed here
-///
-/// Whitespace inside a name is refused too, not only at its ends: some
-/// readers split the header on Unicode whitespace, so it is not portable.
 ///
 /// `.` is deliberately absent for field names: dotted keys address nested
 /// values and flat keys containing dots round-trip correctly.

@@ -9,18 +9,21 @@ namespace IsonParser
     /// <remarks>
     /// Names from <c>Loads</c> are safe by construction - the parser could not
     /// have produced them otherwise - with one exception: a header can carry
-    /// whitespace other than space and tab inside a name ("id a\u00a0b"), which
-    /// is refused because it is not portable. These rules exist for the other path: a
-    /// Document built in code, whose names never had to survive a parse.
+    /// whitespace other than space and tab in a name ("t\u3000 id",
+    /// "id a\u00a0b"), and that name is refused below. These rules exist for
+    /// the other path: a Document built in code whose names never had to
+    /// survive a parse.
     ///
     /// Each forbidden character is one the reader gives a meaning to:
     /// <list type="bullet">
-    /// <item>whitespace, as <see cref="IsonWhitespace"/> defines it - the field
-    /// header is whitespace-separated, so "first name" reads back as two
-    /// fields; newline and CR end the header line; and every reader trims the
-    /// line, so whitespace such as U+3000 at either end of it is lost. Refused
-    /// anywhere in a name, not only at its ends, because some readers split the
-    /// header on Unicode whitespace.</item>
+    /// <item>whitespace, as <see cref="IsonWhitespace"/> defines it. Space and
+    /// tab separate the field header, so "first name" reads back as two
+    /// fields; newline and CR end the header line. Other whitespace at a
+    /// name's edge parses, but every reader trims the line, so it is lost when
+    /// that name lands last on the header line - and canonical sorting, not
+    /// the author, decides which name that is. Edge whitespace must therefore
+    /// be refused. Internal whitespace is refused too, for a simple rule and
+    /// because the ison-ts ISONL reader splits fields on \s+.</item>
     /// <item>':' - separates a field name from its type ("id:int")</item>
     /// <item>'|' - the ISONL field delimiter</item>
     /// <item>'#' - a comment, but only line-initial; "a#b" is unambiguous and

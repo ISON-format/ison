@@ -1295,16 +1295,19 @@ func padRight(s string, width int) string {
 //
 // Names from Parse are safe by construction - the parser could not have
 // produced them otherwise - with one exception: a header can carry whitespace
-// other than space and tab inside a name ("id a\u00a0b"), which is refused
-// because it is not portable. These rules exist for the other path: a Document
+// other than space and tab in a name ("t\u3000 id", "id a\u00a0b"), and that
+// name is refused below. These rules exist for the other path: a Document
 // built in code whose names never had to survive a parse.
 //
-//	whitespace   as isISONWhitespace defines it: the field header is
-//	             whitespace-separated, so "first name" reads back as two
-//	             fields; newline and CR end the header line; and every reader
-//	             trims the line, so whitespace such as U+3000 at either end of
-//	             it is lost. Refused anywhere in a name, not only at its ends,
-//	             because some readers split the header on Unicode whitespace.
+//	whitespace   as isISONWhitespace defines it. Space and tab separate the
+//	             field header, so "first name" reads back as two fields;
+//	             newline and CR end the header line. Other whitespace at a
+//	             name's edge parses, but every reader trims the line, so it
+//	             is lost when that name lands last on the header line - and
+//	             canonical sorting, not the author, decides which name that
+//	             is. Edge whitespace must therefore be refused. Internal
+//	             whitespace is refused too, for a simple rule and because the
+//	             ison-ts ISONL reader splits fields on \s+.
 //	':'          separates a field name from its type ("id:int")
 //	'|'          the ISONL field delimiter
 //	'#'          a comment, but only line-initial - "a#b" is unambiguous and
