@@ -794,6 +794,32 @@ fn looks_like_block_header(s: &str) -> bool {
     parts.len() == 2 && parts.iter().all(|p| is_header_part(p))
 }
 
+/// Whether a value would be read as the `---` summary separator if emitted
+/// unquoted as the first token on a line.
+///
+/// This reader matches only a line that is exactly `---`, but ison-py, ison-js,
+/// ison-cs and ison-cpp match any line that starts with `---`. A value is
+/// quoted if any reader in the family would misread it.
+fn looks_like_summary_separator(s: &str) -> bool {
+    s.starts_with("---")
+}
+
+/// Whether some ISON reader treats `c` as whitespace.
+///
+/// Every reader trims each line before reading it, with its language's own
+/// Unicode-aware trim, so whitespace at either end of a line is lost. A value
+/// holding any of these characters is therefore quoted, and a name holding one
+/// is refused. The set is the union across the seven implementations, so that
+/// all of them quote the same values and emit the same bytes:
+///
+/// - Unicode `White_Space`: `char::is_whitespace` here, `unicode.IsSpace` in
+///   Go, `char.IsWhiteSpace` in C#. Includes U+0085, U+00A0, U+2028, U+3000.
+/// - U+001C..U+001F: Python's `str.strip` removes them.
+/// - U+FEFF: JavaScript's `String.prototype.trim` removes it.
+fn is_ison_whitespace(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}' | '\u{feff}')
+}
+
 struct Serializer {
     align_columns: bool,
     delimiter: String,
@@ -915,10 +941,7 @@ impl Serializer {
         // '\r' and '\\' would be emitted raw and corrupt on re-parse; a
         // leading '#' would turn the value into an inline comment (or the
         // line into a whole-line comment) and silently lose data.
-        let needs_quotes = s.contains(' ')
-            || s.contains('\t')
-            || s.contains('\n')
-            || s.contains('\r')
+        let needs_quotes = s.chars().any(is_ison_whitespace)
             || s.contains('"')
             || s.contains('\\')
             // Only 'ident.ident' shapes need quoting: alone on a line they
@@ -926,6 +949,7 @@ impl Serializer {
             // containing a '.' would also quote emails, domains and version
             // strings, which costs tokens and diverges from the other ports.
             || looks_like_block_header(s)
+            || looks_like_summary_separator(s)
             || s == "true"
             || s == "false"
             || s == "null"
@@ -1210,10 +1234,7 @@ impl CanonicalSerializer {
             return "\"\"".to_string();
         }
 
-        let needs_quotes = s.contains(' ')
-            || s.contains('\t')
-            || s.contains('\n')
-            || s.contains('\r')
+        let needs_quotes = s.chars().any(is_ison_whitespace)
             || s.contains('"')
             || s.contains('\\')
             || s.contains('|')
@@ -1247,13 +1268,11 @@ impl CanonicalSerializer {
         }
 
         // Same quoting rules as regular Serializer
-        let needs_quotes = s.contains(' ')
-            || s.contains('\t')
-            || s.contains('\n')
-            || s.contains('\r')
+        let needs_quotes = s.chars().any(is_ison_whitespace)
             || s.contains('"')
             || s.contains('\\')
             || looks_like_block_header(s)
+            || looks_like_summary_separator(s)
             || s == "true"
             || s == "false"
             || s == "null"
@@ -1413,11 +1432,8 @@ fn isonl_quote_if_needed(s: &str) -> String {
         return "\"\"".to_string();
     }
 
-    let needs_quote = s.contains(' ')
-        || s.contains('\t')
+    let needs_quote = s.chars().any(is_ison_whitespace)
         || s.contains('"')
-        || s.contains('\n')
-        || s.contains('\r')
         || s.contains('\\')
         || s.contains('|')
         || s == "true"
@@ -1485,23 +1501,34 @@ fn format_float(f: f64) -> String {
 /// field name may not.
 ///
 /// Names from `loads` are safe by construction - the parser could not have
-/// produced them otherwise. These rules exist for the other path: a Document
+/// produced them otherwise - with one exception: a header can carry whitespace
+/// other than space and tab inside a name (`id a\u{a0}b`), which is refused
+/// because it is not portable. These rules exist for the other path: a Document
 /// built in code whose names never had to survive a parse.
 ///
 /// Each forbidden character is one the reader gives a meaning to:
 ///
-/// - space, tab: the field header is whitespace-separated, so `first name`
-///   reads back as two fields
-/// - newline, CR: ends the header line
+/// - whitespace, as `is_ison_whitespace` defines it: the field header is
+///   whitespace-separated, so `first name` reads back as two fields; newline
+///   and CR end the header line; and every reader trims the line, so
+///   whitespace such as U+3000 at either end of it is lost
 /// - `:`: separates a field name from its type (`id:int`)
 /// - `|`: the ISONL field delimiter
 /// - `#`: a comment, but only line-initial - `a#b` is unambiguous and stays
 ///   legal, so that is a prefix rule below rather than a character listed here
 ///
+/// Whitespace inside a name is refused too, not only at its ends: some
+/// readers split the header on Unicode whitespace, so it is not portable.
+///
 /// `.` is deliberately absent for field names: dotted keys address nested
 /// values and flat keys containing dots round-trip correctly.
-const NAME_FORBIDDEN: [char; 4] = [' ', '\t', '\n', '\r'];
-const FIELD_FORBIDDEN: [char; 6] = [' ', '\t', '\n', '\r', ':', '|'];
+fn name_char_forbidden(c: char) -> bool {
+    is_ison_whitespace(c)
+}
+
+fn field_char_forbidden(c: char) -> bool {
+    name_char_forbidden(c) || c == ':' || c == '|'
+}
 
 /// Name a character for an error message.
 fn describe_char(c: char) -> String {
@@ -1510,13 +1537,14 @@ fn describe_char(c: char) -> String {
         '\t' => "a tab".to_string(),
         '\n' => "a newline".to_string(),
         '\r' => "a carriage return".to_string(),
+        c if is_ison_whitespace(c) => format!("whitespace U+{:04X}", c as u32),
         other => format!("'{}'", other),
     }
 }
 
 /// Reject a field name that cannot be written and read back unchanged.
 fn validate_field_name(name: &str) -> Result<()> {
-    if let Some(c) = name.chars().find(|c| FIELD_FORBIDDEN.contains(c)) {
+    if let Some(c) = name.chars().find(|&c| field_char_forbidden(c)) {
         return Err(ISONError {
             message: format!(
                 "field name '{}' contains {}, which has no unambiguous ISON encoding",
@@ -1547,7 +1575,7 @@ fn validate_field_name(name: &str) -> Result<()> {
 /// Reject a block header that cannot be written and read back unchanged.
 fn validate_block_name(kind: &str, name: &str) -> Result<()> {
     for (label, value) in [("kind", kind), ("name", name)] {
-        if let Some(c) = value.chars().find(|c| NAME_FORBIDDEN.contains(c)) {
+        if let Some(c) = value.chars().find(|&c| name_char_forbidden(c)) {
             return Err(ISONError {
                 message: format!(
                     "block {} '{}' contains {}, which has no unambiguous ISON encoding",
@@ -3013,6 +3041,97 @@ id name email
                 "trial {}: {:?} -> {:?}",
                 trial, rows, out
             );
+        }
+    }
+
+    /// Every writer, paired with the reader for its format.
+    fn writers() -> Vec<(&'static str, fn(&Document) -> Result<String>, fn(&str) -> Result<Document>)> {
+        vec![
+            ("dumps", |d| dumps(d, false), parse),
+            ("dumps aligned", |d| dumps(d, true), parse),
+            ("dumps_canonical", dumps_canonical, parse),
+            ("dumps_isonl", dumps_isonl, parse_isonl),
+            ("dumps_canonical_isonl", dumps_canonical_isonl, parse_isonl),
+        ]
+    }
+
+    #[test]
+    fn test_unicode_whitespace_values_roundtrip() {
+        // The reader trims each line with Unicode-aware trimming, so a value
+        // carrying whitespace other than space and tab lost it at a line edge
+        // when written bare: "a\u{3000}" as the last cell read back as "a",
+        // and "\u{a0}" alone read back as null.
+        let values = [
+            "a\u{a0}", "\u{3000}", "x\u{2028}y", "\u{b}", "\u{85}z", "\u{c}", "\u{2029}",
+            "\u{1680}", "\u{feff}", "\u{1c}", "a\u{202f}", "\u{205f}b",
+        ];
+        for v in values {
+            let s = Value::String(v.to_string());
+            let layouts: [(&[&str], Vec<Value>); 3] = [
+                (&["v", "w"], vec![s.clone(), Value::String("x".into())]),
+                (&["w", "v"], vec![Value::String("x".into()), s.clone()]),
+                (&["v"], vec![s.clone()]),
+            ];
+            for (fields, cells) in layouts {
+                let mut row = Row::new();
+                for (f, c) in fields.iter().zip(cells) {
+                    row.insert(f.to_string(), c);
+                }
+                let doc = make_string_block("table", "t", fields, vec![row.clone()]);
+                for (label, write, read) in writers() {
+                    let out = write(&doc).unwrap();
+                    let back = read(&out)
+                        .unwrap_or_else(|e| panic!("{label}: parse failed ({e}) for {out:?}"));
+                    assert_eq!(back.blocks.len(), 1, "{label}: {v:?} in {fields:?} -> {out:?}");
+                    assert_eq!(back.blocks[0].rows, vec![row.clone()], "{label}: {v:?} in {fields:?} -> {out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_summary_separator_lookalike_roundtrip() {
+        // A one-column row holding "---" was written bare and read back as the
+        // summary separator, moving every later row into the summary.
+        let cells = ["a", "---", "b", "----", "---x"];
+        let rows: Vec<Row> = cells
+            .iter()
+            .map(|c| {
+                let mut row = Row::new();
+                row.insert("v".to_string(), Value::String(c.to_string()));
+                row
+            })
+            .collect();
+        let doc = make_string_block("table", "t", &["v"], rows.clone());
+        for (label, write, read) in writers() {
+            let out = write(&doc).unwrap();
+            let back = read(&out).unwrap();
+            let mut got = back.blocks[0].rows.clone();
+            let mut want = rows.clone();
+            let key = |r: &Row| format!("{:?}", r.get("v"));
+            got.sort_by_key(key);
+            want.sort_by_key(key);
+            assert_eq!(got, want, "{label}: {out:?}");
+            assert!(back.blocks[0].summary_rows.is_empty(), "{label}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn test_unicode_whitespace_names_rejected() {
+        // A header is trimmed the same way as a row, so a field named
+        // "t\u{3000}" written last read back as "t".
+        let mut row = Row::new();
+        row.insert("t\u{3000}".to_string(), Value::Int(1));
+        let doc = make_string_block("table", "t", &["t\u{3000}"], vec![row]);
+        for (label, write, _) in writers() {
+            assert!(write(&doc).is_err(), "{label} accepted a field name holding U+3000");
+        }
+
+        let mut row = Row::new();
+        row.insert("id".to_string(), Value::Int(1));
+        let doc = make_string_block("table", "t\u{a0}", &["id"], vec![row]);
+        for (label, write, _) in writers() {
+            assert!(write(&doc).is_err(), "{label} accepted a block name holding U+00A0");
         }
     }
 
