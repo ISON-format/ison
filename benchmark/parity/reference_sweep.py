@@ -47,6 +47,8 @@ CASES = [
     ("astral field",     "table.t\nid 😀f\n1 v"),
     ("block dot name",   "table.a.b\nid\n1"),
     ("summary row",      "table.t\nid n\n1 2\n---\ntotal 2"),
+    ("unicode ws value", 'table.t\nid v\n1 "a\u00a0"\n2 "\u3000"'),
+    ("dash value",       'table.t\nv\n"---"\n"---x"'),
 ]
 
 #: (label, dump, reload, may_refuse)

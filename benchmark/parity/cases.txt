@@ -13,5 +13,7 @@ quoting
 references
 scrambled_fields
 summary
+summary_lookalike
 types
 unicode_fields
+unicode_whitespace

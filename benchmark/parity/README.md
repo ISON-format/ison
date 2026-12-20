@@ -42,6 +42,8 @@ implementation, with LF line endings and UTF-8 encoding.
 | `missing_trailing` | Missing trailing values become null |
 | `header_lookalike` | Values shaped like `kind.name` must be quoted |
 | `null_tilde` | Both spec'd null spellings (`~` and `null`) parse as null; the literal string `"~"` stays quoted |
+| `unicode_whitespace` | Values holding whitespace other than space and tab (U+00A0, U+3000, U+2028, `\x0b`, U+0085, `\x0c`, `\x1c`, U+FEFF) are quoted, as the first, last and only cell |
+| `summary_lookalike` | Values starting with `---` are quoted in ISON so no reader takes them for the summary separator; ISONL leaves them bare |
 
 ## Regenerating
 
@@ -136,3 +138,19 @@ passes byte-for-byte everywhere.
     emitted, since older published versions of ison-py and ison-js cannot read
     `~`; emission can move to the shorter form once those releases have
     propagated.
+
+11. **Unicode whitespace was lost at line edges (all seven).** Every reader
+    trims each line with a Unicode-aware trim (ison-cpp excepted, which trims
+    ASCII only), but every writer quoted only a space, tab, newline or CR. A
+    bare `"a\u3000"` as the last cell read back as `"a"`; a bare `"\u00a0"`
+    alone on a line read as a blank line and ended the block. All seven now
+    quote the same set: Unicode `White_Space`, U+001C..U+001F and U+FEFF, the
+    union of what the readers trim. Field and block names holding any of it
+    are refused. See `unicode_whitespace`, and `built/field_name_ideographic_space`
+    and `built/block_name_nbsp`.
+
+12. **A cell holding `---` became the summary separator (all seven).** A
+    one-column row holding `---` was written bare and read back as the
+    separator. ison-py, ison-js, ison-cs and ison-cpp take any line *starting*
+    with `---` as the separator, ison-rust, ison-ts and ison-go only the exact
+    line, so every ISON writer now quotes the prefix. See `summary_lookalike`.

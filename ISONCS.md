@@ -33,7 +33,7 @@ A deterministic serialization contract for ISON documents, producing byte-identi
    - Single-space delimiter (no custom delimiters, no alignment)
    - No comments or extra whitespace
    - UTF-8 encoding
-   - Quoting rules identical to `dumps()` (space, pipe, quote, backslash, newline, leading `#`, header-shaped values, empty strings)
+   - Quoting rules identical to `dumps()` (whitespace as defined under [Whitespace](#whitespace), pipe, quote, backslash, leading `#`, leading `---`, header-shaped values, empty strings)
    - ISONL variant: `dumps_canonical_isonl()` applies identical canonical rules to ISONL format
 
 5. **Idempotent over input order:**
@@ -129,24 +129,51 @@ emission. Using different renderings lets two implementations order the same
 rows differently while each emits correct bytes for its own ordering — a
 byte-identity failure that no single-implementation test can see.
 
+### Whitespace
+
+Every reader trims each line before reading it, with its language's own
+Unicode-aware trim, so whitespace at either end of a line is lost. A string
+value holding whitespace is therefore **quoted**, and a name holding it is
+**refused** (see below). Quoting `"a\u3000"` is what lets it survive as the last
+cell of a row; written bare it reads back as `"a"`, and a bare `"\u00a0"` alone
+on a line reads back as a blank line, which ends the block.
+
+"Whitespace" here is one set, the same in all seven implementations, so that
+they quote the same strings and emit the same bytes. It is the union of what
+the seven readers trim:
+
+| Code points | Why |
+| --- | --- |
+| Unicode `White_Space`: U+0009..U+000D, U+0020, U+0085, U+00A0, U+1680, U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 | Rust `char::is_whitespace`, Go `unicode.IsSpace` and C# `char.IsWhiteSpace` are exactly this set |
+| U+001C..U+001F | Python's `str.strip` also removes these |
+| U+FEFF | JavaScript's `String.prototype.trim` also removes this |
+
+ison-cpp trims only ASCII whitespace, so it reads such values back intact
+itself; it quotes them anyway, because the bytes must read back everywhere.
+
+A string starting with `---` is quoted in ISON for a related reason. ison-py,
+ison-js, ison-cs and ison-cpp read any line starting with `---` as the summary
+separator; ison-rust, ison-ts and ison-go only a line that is exactly `---`. A
+bare `---` in a one-column table therefore became the separator in all seven,
+and `---x` in four of them. ISONL has no separator, so it does not quote these.
+
 ### Representable Names
 
 A name that cannot be written and read back as itself has no canonical form, so serialization **rejects** it rather than emitting bytes that parse as something else.
 
-Names obtained by parsing are always representable — the parser could not have produced an unrepresentable one. The rule applies to the other path: a document built in code, whose names never had to survive a parse.
+Names obtained by parsing are representable — the parser could not have produced an unrepresentable one — with one exception: a header can carry [whitespace](#whitespace) other than space and tab inside a name (`id a\u00a0b`). Such a name is refused, because some readers split the header on Unicode whitespace, so a document holding one can be read but not written back. Otherwise the rule applies to the other path: a document built in code, whose names never had to survive a parse.
 
 **Field names** may not contain:
 
 | Character | Why |
 | --- | --- |
-| space, tab | the field header is whitespace-separated, so `first name` reads back as two fields |
-| newline, CR | ends the header line |
+| [whitespace](#whitespace), anywhere in the name | the field header is whitespace-separated, so `first name` reads back as two fields; newline and CR end the header line; every reader trims the line, so `t\u3000` written last reads back as `t`; and some readers split the header on Unicode whitespace |
 | `:` | separates a field name from its type (`id:int`) |
 | `\|` | the ISONL field delimiter |
 
 and may not **begin** with `#`, which starts a comment. A `#` anywhere else is unambiguous.
 
-**Block kind and name** may not contain space, tab, newline, or CR. The kind additionally may not contain `.`, since the header splits on the first dot — a dot in the kind would move that boundary and rename the block.
+**Block kind and name** may not contain [whitespace](#whitespace). The kind additionally may not contain `.`, since the header splits on the first dot — a dot in the kind would move that boundary and rename the block.
 
 Explicitly still representable, and pinned by corpus cases so a later tightening cannot remove them silently:
 

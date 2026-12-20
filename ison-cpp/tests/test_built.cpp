@@ -87,11 +87,15 @@ bool build_case(const std::string& name, ison::Document& doc) {
     std::string field;       // the name under test
     std::string other = "id";
 
+    // UTF-8 as byte escapes: a \u escape in a narrow literal goes through the
+    // system code page under MSVC.
     if (name == "block_name_space")        { block_name = "my table"; field = ""; }
+    else if (name == "block_name_nbsp")    { block_name = "t\xC2\xA0"; field = ""; }
     else if (name == "field_name_colon")      field = "a:b";
     else if (name == "field_name_dot_flat")   field = "a.b";
     else if (name == "field_name_hash")     { field = "#flag"; other = "zz"; }
     else if (name == "field_name_hash_infix") field = "a#b";
+    else if (name == "field_name_ideographic_space") field = "t\xE3\x80\x80";
     else if (name == "field_name_pipe")       field = "a|b";
     else if (name == "field_name_space")      field = "first name";
     else if (name == "field_name_tab")        field = "a\tb";
