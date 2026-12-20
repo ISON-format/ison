@@ -3129,6 +3129,13 @@ id name email
         }
 
         let mut row = Row::new();
+        row.insert("a\u{a0}b".to_string(), Value::Int(1));
+        let doc = make_string_block("table", "t", &["a\u{a0}b"], vec![row]);
+        for (label, write, _) in writers() {
+            assert!(write(&doc).is_err(), "{label} accepted a field name holding U+00A0 inside it");
+        }
+
+        let mut row = Row::new();
         row.insert("id".to_string(), Value::Int(1));
         let doc = make_string_block("table", "t\u{a0}", &["id"], vec![row]);
         for (label, write, _) in writers() {

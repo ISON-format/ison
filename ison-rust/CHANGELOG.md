@@ -16,6 +16,10 @@
 
 - **Names Holding Unicode Whitespace Are Refused**: a header is trimmed like a row, so a field named `t\u3000` written last read back as `t`. A field name, block kind or block name holding any whitespace in the set above now returns `Err(ISONError)`, as a name holding a space already did. Whitespace at a name's edge parses, but is lost when that name lands last on the header line, and canonical sorting decides where that is, so edge whitespace must be refused. Internal whitespace is refused too, for a simple rule and because the ison-ts ISONL reader splits fields on `\s+`. Unlike the 1.1.0 rule this can refuse a name that was parsed: headers such as `t\u3000 id` (where `t\u3000` is not last) and `id a\u00a0b` read, and now cannot be written back.
 
+### Known issues
+
+- **The RudraDB plugin's ISONL writer is not updated**: `plugins::rudradb_plugin` formats ISONL strings with its own `format_isonl_value`, which quotes only a space, tab, `|`, `true`, `false` and `null`. It does not apply the whitespace or `---` rules above, and it already missed `\r`, a leading `#`, `~` and number-like strings. The plugin's `rudradb` feature cannot be built: the `rudradb` crate is unpublished and the feature is commented out in `Cargo.toml`. It should delegate to the crate's ISONL quoting when that feature is enabled again.
+
 ## [1.2.0] - 2026-09-03
 
 > **Canonical bytes change.** Documents containing integral floats serialize
