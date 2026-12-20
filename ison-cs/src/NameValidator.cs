@@ -8,14 +8,19 @@ namespace IsonParser
     /// </summary>
     /// <remarks>
     /// Names from <c>Loads</c> are safe by construction - the parser could not
-    /// have produced them otherwise. These rules exist for the other path: a
+    /// have produced them otherwise - with one exception: a header can carry
+    /// whitespace other than space and tab inside a name ("id a\u00a0b"), which
+    /// is refused because it is not portable. These rules exist for the other path: a
     /// Document built in code, whose names never had to survive a parse.
     ///
     /// Each forbidden character is one the reader gives a meaning to:
     /// <list type="bullet">
-    /// <item>space, tab - the field header is whitespace-separated, so
-    /// "first name" reads back as two fields</item>
-    /// <item>newline, CR - ends the header line</item>
+    /// <item>whitespace, as <see cref="IsonWhitespace"/> defines it - the field
+    /// header is whitespace-separated, so "first name" reads back as two
+    /// fields; newline and CR end the header line; and every reader trims the
+    /// line, so whitespace such as U+3000 at either end of it is lost. Refused
+    /// anywhere in a name, not only at its ends, because some readers split the
+    /// header on Unicode whitespace.</item>
     /// <item>':' - separates a field name from its type ("id:int")</item>
     /// <item>'|' - the ISONL field delimiter</item>
     /// <item>'#' - a comment, but only line-initial; "a#b" is unambiguous and
@@ -26,8 +31,18 @@ namespace IsonParser
     /// </remarks>
     internal static class NameValidator
     {
-        private static readonly char[] NameForbidden = { ' ', '\t', '\n', '\r' };
-        private static readonly char[] FieldForbidden = { ' ', '\t', '\n', '\r', ':', '|' };
+        private static bool NameForbidden(char c) => IsonWhitespace.Is(c);
+
+        private static bool FieldForbidden(char c) => NameForbidden(c) || c == ':' || c == '|';
+
+        private static int IndexOf(string s, System.Func<char, bool> forbidden)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (forbidden(s[i])) return i;
+            }
+            return -1;
+        }
 
         private static string Describe(char c)
         {
@@ -37,14 +52,17 @@ namespace IsonParser
                 case '\t': return "a tab";
                 case '\n': return "a newline";
                 case '\r': return "a carriage return";
-                default: return "'" + c + "'";
+                default:
+                    return IsonWhitespace.Is(c)
+                        ? "whitespace U+" + ((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture)
+                        : "'" + c + "'";
             }
         }
 
         /// <summary>Reject a field name with no unambiguous ISON encoding.</summary>
         internal static void ValidateFieldName(string name)
         {
-            int i = name.IndexOfAny(FieldForbidden);
+            int i = IndexOf(name, FieldForbidden);
             if (i >= 0)
             {
                 throw new IsonNameException(
@@ -68,7 +86,7 @@ namespace IsonParser
         {
             foreach (var part in new[] { ("kind", kind), ("name", name) })
             {
-                int i = part.Item2.IndexOfAny(NameForbidden);
+                int i = IndexOf(part.Item2, NameForbidden);
                 if (i >= 0)
                 {
                     throw new IsonNameException(

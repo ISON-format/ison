@@ -386,9 +386,12 @@ namespace IsonParser
         /// <summary>
         /// Quote a string when emitting it bare would not survive a round-trip.
         ///
-        /// '\r' and '\\' would be emitted raw and corrupt on re-parse; a leading
-        /// '#' would turn into a comment and silently drop data; a value shaped
-        /// like "kind.name" alone on a line would be re-read as a block header;
+        /// Whitespace (see <see cref="IsonWhitespace"/>) would be trimmed at a
+        /// line edge or split the row; '\r' and '\\' would be emitted raw and
+        /// corrupt on re-parse; a leading '#' would turn into a comment and
+        /// silently drop data; a leading "---" would read as the summary
+        /// separator; a value shaped like "kind.name" alone on a line would be
+        /// re-read as a block header;
         /// and anything that looks like a literal (number, bool, null, or a
         /// leading ':') would come back with the wrong type.
         /// </summary>
@@ -397,11 +400,8 @@ namespace IsonParser
             if (string.IsNullOrEmpty(s)) return "\"\"";
 
             bool needsQuote =
-                s.IndexOf(' ') >= 0 ||
-                s.IndexOf('\t') >= 0 ||
+                IsonWhitespace.AnyIn(s) ||
                 s.IndexOf('"') >= 0 ||
-                s.IndexOf('\n') >= 0 ||
-                s.IndexOf('\r') >= 0 ||
                 s.IndexOf('\\') >= 0 ||
                 s.StartsWith("#", StringComparison.Ordinal) ||
                 string.Equals(s, "true", StringComparison.Ordinal) ||
@@ -410,7 +410,8 @@ namespace IsonParser
                 string.Equals(s, "~", StringComparison.Ordinal) ||
                 s.StartsWith(":", StringComparison.Ordinal) ||
                 LooksLikeNumber(s) ||
-                LooksLikeBlockHeader(s);
+                LooksLikeBlockHeader(s) ||
+                IsonWhitespace.LooksLikeSummarySeparator(s);
 
             if (!needsQuote) return s;
 
