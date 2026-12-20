@@ -426,6 +426,15 @@ def _dotted_path_parts(path: str) -> tuple[str, ...]:
 # not writable. Converting such a document to ISONL now raises rather than
 # silently corrupting it, which is the honest outcome for a document one form
 # can hold and the other cannot.
+#
+# Other whitespace, as _is_ison_whitespace defines it, is refused only at the
+# edge of a part, in both forms. Every reader trims the line, so whitespace at
+# the end of a reference that lands last on it is lost: ':a\u3000' reads back
+# as ':a'. Only that one edge is ever reached by the trim, but every part's
+# edges are refused, for one simple rule. This is the one place the invariant
+# above gives way: ':a\u3000 x' parses, and its reference cannot be written
+# back, because the canonical field order decides which reference lands last.
+# Whitespace inside a part is never trimmed and stays legal.
 _REFERENCE_FORBIDDEN_ISON = ('\t', '\n', '\r', ' ')
 _REFERENCE_FORBIDDEN_ISONL = _REFERENCE_FORBIDDEN_ISON + ('|',)
 
@@ -441,6 +450,13 @@ def _validate_reference(ref: 'Reference', forbidden=_REFERENCE_FORBIDDEN_ISON) -
                     f"reference {label} {value!r} contains {_describe(ch)}; a "
                     f"reference is written as ':type:id' with no quoting, so "
                     f"it has no unambiguous ISON encoding"
+                )
+        for edge, ch in (('starts', value[:1]), ('ends', value[-1:])):
+            if ch and _is_ison_whitespace(ch):
+                raise ISONNameError(
+                    f"reference {label} {value!r} {edge} with {_describe(ch)}; "
+                    f"every reader trims the line, so whitespace at the edge "
+                    f"of a reference part has no unambiguous ISON encoding"
                 )
     if not ref.id:
         raise ISONNameError("reference id is empty")

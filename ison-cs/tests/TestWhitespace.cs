@@ -100,5 +100,43 @@ namespace IsonParser.Tests
                 Assert.Throws<IsonNameException>(() => write(doc));
             }
         }
+
+        private static Document RefDoc(Reference reference) =>
+            // The reference sits in the last column, where a reader's line
+            // trim would reach it.
+            Doc("t", new[] { "id", "ref" },
+                new Dictionary<string, object?> { ["id"] = 1L, ["ref"] = reference });
+
+        // A reference is written bare, so whitespace at its end is trimmed
+        // away when it lands last on the line: :a\u3000 read back as :a. Every
+        // part's edges are refused, for one simple rule.
+        [Theory]
+        [InlineData("a\u3000", null)]
+        [InlineData("\u00a0a", null)]
+        [InlineData("a", "p\u00a0")]
+        [InlineData("a", "\u2028p")]
+        [InlineData("a\ufeff", null)]
+        public void ReferenceEdgeWhitespaceIsRejected(string id, string? type)
+        {
+            foreach (var (label, write, _) in Writers)
+            {
+                var ex = Assert.Throws<IsonNameException>(() => write(RefDoc(new Reference(id, type))));
+                Assert.StartsWith("reference ", ex.Message);
+            }
+        }
+
+        [Theory]
+        [InlineData("a\u00a0b", null)]
+        [InlineData("x", "p\u3000q")]
+        public void ReferenceInternalWhitespaceRoundTrips(string id, string? type)
+        {
+            foreach (var (label, write, read) in Writers)
+            {
+                string output = write(RefDoc(new Reference(id, type)));
+                var back = Assert.IsType<Reference>(read(output).Blocks[0].Rows[0]["ref"]);
+                Assert.Equal(id, back.Id);
+                Assert.Equal(type, back.Type);
+            }
+        }
     }
 }

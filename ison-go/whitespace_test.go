@@ -2,6 +2,7 @@ package ison
 
 import (
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,6 +114,49 @@ func TestUnicodeWhitespaceNamesRejected(t *testing.T) {
 		for _, w := range writers() {
 			_, err := w.write(doc)
 			assert.Error(t, err, "%s accepted %s", w.label, label)
+		}
+	}
+}
+
+func refDoc(ref Reference) *Document {
+	// The reference sits in the last column, where a reader's line trim would
+	// reach it.
+	return stringDoc("t", []string{"id", "ref"}, []Row{{"id": Int(1), "ref": Ref(ref)}})
+}
+
+// A reference is written bare, so whitespace at its end is trimmed away when it
+// lands last on the line: :a\u3000 read back as :a. Every part's edges are
+// refused, for one simple rule; whitespace inside a part stays legal.
+func TestReferenceEdgeWhitespaceRejected(t *testing.T) {
+	refs := []Reference{
+		{ID: "a\u3000"},
+		{ID: "\u00a0a"},
+		{ID: "a", Namespace: "p\u00a0"},
+		{ID: "a", Namespace: "\u2028p"},
+		{ID: "a", Relationship: "OWNS\u00a0"},
+		{ID: "a\ufeff"},
+	}
+	for _, ref := range refs {
+		for _, w := range writers() {
+			_, err := w.write(refDoc(ref))
+			if assert.Error(t, err, "%s accepted %#v", w.label, ref) {
+				assert.True(t, strings.HasPrefix(err.Error(), "reference "), "%s: %v", w.label, err)
+			}
+		}
+	}
+}
+
+func TestReferenceInternalWhitespaceRoundTrips(t *testing.T) {
+	refs := []Reference{{ID: "a\u00a0b"}, {ID: "x", Namespace: "p\u3000q"}}
+	for _, ref := range refs {
+		for _, w := range writers() {
+			out, err := w.write(refDoc(ref))
+			require.NoError(t, err, w.label)
+			back, err := w.read(out)
+			require.NoError(t, err, w.label)
+			got, ok := back.Blocks[back.Order[0]].Rows[0]["ref"].AsRef()
+			require.True(t, ok, "%s: %q", w.label, out)
+			assert.Equal(t, ref, got, "%s: %q", w.label, out)
 		}
 	}
 }

@@ -971,6 +971,46 @@ test('test_unicode_whitespace_names_rejected', () => {
     }
 });
 
+function refDoc(ref) {
+    // The reference sits in the last column, where a reader's line trim
+    // would reach it.
+    const doc = new ISON.Document();
+    doc.blocks.push(new ISON.Block('table', 't', ['id', 'ref'], [{ id: 1, ref }]));
+    return doc;
+}
+
+test('test_reference_edge_whitespace_rejected', () => {
+    // A reference is written bare, so whitespace at its end is trimmed away
+    // when it lands last on the line: :a\u3000 read back as :a. Every part's
+    // edges are refused, for one simple rule.
+    const cases = [
+        new ISON.Reference('a\u3000'),
+        new ISON.Reference('\u00a0a'),
+        new ISON.Reference('a', 'p\u00a0'),
+        new ISON.Reference('a', '\u2028p'),
+        new ISON.Reference('a\ufeff'),
+    ];
+    for (const ref of cases) {
+        for (const [label, write] of WRITERS) {
+            let threw = null;
+            try { write(refDoc(ref)); } catch (e) { threw = e; }
+            assert(threw instanceof ISON.ISONNameError && threw.message.startsWith('reference '),
+                `${label} accepted ${JSON.stringify(ref)}`);
+        }
+    }
+});
+
+test('test_reference_internal_whitespace_roundtrips', () => {
+    for (const ref of [new ISON.Reference('a\u00a0b'), new ISON.Reference('x', 'p\u3000q')]) {
+        for (const [label, write, read] of WRITERS) {
+            const out = write(refDoc(ref));
+            const back = read(out).blocks[0].rows[0].ref;
+            assertEqual(back.id, ref.id, `${label}: ${JSON.stringify(out)}`);
+            assertEqual(back.type, ref.type, `${label}: ${JSON.stringify(out)}`);
+        }
+    }
+});
+
 // =============================================================================
 // Run Tests
 // =============================================================================

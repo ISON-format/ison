@@ -1361,6 +1361,61 @@ TEST(unicode_whitespace_names_rejected) {
 }
 
 
+namespace ws {
+
+// The reference sits in the last column, where a reader's line trim would
+// reach it.
+Document ref_doc(const std::shared_ptr<Reference>& ref) {
+    Row row;
+    row["id"] = static_cast<int64_t>(1);
+    row["ref"] = Value(ref);
+    return doc_of("t", std::vector<std::string>{"id", "ref"}, std::vector<Row>{row});
+}
+
+}  // namespace ws
+
+TEST(reference_edge_whitespace_rejected) {
+    // A reference is written bare, so whitespace at its end is trimmed away
+    // when it lands last on the line: :a\u3000 read back as :a. Every part's
+    // edges are refused, for one simple rule.
+    std::vector<std::shared_ptr<Reference> > refs;
+    refs.push_back(std::make_shared<Reference>("a\xE3\x80\x80"));                 // U+3000
+    refs.push_back(std::make_shared<Reference>("\xC2\xA0" "a"));                  // U+00A0
+    refs.push_back(std::make_shared<Reference>("a", "p\xC2\xA0"));                // type, trailing
+    refs.push_back(std::make_shared<Reference>("a", "\xE2\x80\xA8" "p"));         // type, U+2028
+    refs.push_back(std::make_shared<Reference>("a\xEF\xBB\xBF"));                 // U+FEFF
+    for (size_t ri = 0; ri < refs.size(); ++ri) {
+        for (size_t wi = 0; wi < ws::writer_count; ++wi) {
+            bool threw = false;
+            try {
+                ws::writers[wi].write(ws::ref_doc(refs[ri]));
+            } catch (const ISONNameError& e) {
+                threw = std::string(e.what()).compare(0, 10, "reference ") == 0;
+            }
+            if (!threw) {
+                throw std::runtime_error(std::string(ws::writers[wi].label) +
+                    " accepted " + refs[ri]->to_ison());
+            }
+        }
+    }
+}
+
+TEST(reference_internal_whitespace_roundtrips) {
+    std::vector<std::shared_ptr<Reference> > refs;
+    refs.push_back(std::make_shared<Reference>("a\xC2\xA0" "b"));
+    refs.push_back(std::make_shared<Reference>("x", "p\xE3\x80\x80" "q"));
+    for (size_t ri = 0; ri < refs.size(); ++ri) {
+        for (size_t wi = 0; wi < ws::writer_count; ++wi) {
+            std::string out = ws::writers[wi].write(ws::ref_doc(refs[ri]));
+            Document back = ws::writers[wi].read(out);
+            std::shared_ptr<Reference> got = back.blocks[0].rows[0].at("ref").as_reference_ptr();
+            if (!got || got->to_ison() != refs[ri]->to_ison()) {
+                throw std::runtime_error(std::string(ws::writers[wi].label) + ": altered by " + out);
+            }
+        }
+    }
+}
+
 int main() {
     std::cout << "=== ISON C++ Parser Tests ===" << std::endl;
     std::cout << "Version: " << ison::VERSION << std::endl;
@@ -1415,6 +1470,8 @@ int main() {
     RUN_TEST(unicode_whitespace_values_roundtrip);
     RUN_TEST(summary_separator_lookalike_roundtrip);
     RUN_TEST(unicode_whitespace_names_rejected);
+    RUN_TEST(reference_edge_whitespace_rejected);
+    RUN_TEST(reference_internal_whitespace_roundtrips);
 
     // JSON
     RUN_TEST(to_json);

@@ -1410,6 +1410,15 @@ func validateBlockNames(block *Block) error {
 // '|' is deliberately NOT rejected for ISON: ":p:a|b" parses there and reads
 // back correctly, so refusing to write it would make a valid file readable but
 // not writable.
+//
+// Other whitespace, as isISONWhitespace defines it, is refused only at the
+// edge of a part, in both forms. Every reader trims the line, so whitespace at
+// the end of a reference that lands last on it is lost: ":a\u3000" reads back
+// as ":a". Only that one edge is ever reached by the trim, but every part's
+// edges are refused, for one simple rule. This is the one place the invariant
+// above gives way: ":a\u3000 x" parses, and its reference cannot be written
+// back, because the canonical field order decides which reference lands last.
+// Whitespace inside a part is never trimmed and stays legal.
 const (
 	referenceForbiddenISON  = " \t\n\r"
 	referenceForbiddenISONL = referenceForbiddenISON + "|"
@@ -1427,11 +1436,28 @@ func validateReference(ref Reference, forbidden string) error {
 				"reference %s %q contains %s; a reference is written as ':type:id' with no quoting, so it has no unambiguous ISON encoding",
 				part.label, part.value, describeChar(rune(part.value[i])))
 		}
+		if edge, r, ok := referenceEdgeWhitespace(part.value); ok {
+			return fmt.Errorf(
+				"reference %s %q %s with %s; every reader trims the line, so whitespace at the edge of a reference part has no unambiguous ISON encoding",
+				part.label, part.value, edge, describeChar(r))
+		}
 	}
 	if ref.ID == "" {
 		return fmt.Errorf("reference id is empty")
 	}
 	return nil
+}
+
+// referenceEdgeWhitespace reports the whitespace rune at either edge of a
+// reference part, and which edge it is on.
+func referenceEdgeWhitespace(value string) (string, rune, bool) {
+	if r, _ := utf8.DecodeRuneInString(value); value != "" && isISONWhitespace(r) {
+		return "starts", r, true
+	}
+	if r, _ := utf8.DecodeLastRuneInString(value); value != "" && isISONWhitespace(r) {
+		return "ends", r, true
+	}
+	return "", 0, false
 }
 
 // validateRowReferences checks every reference a block will emit.

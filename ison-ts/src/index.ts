@@ -424,6 +424,16 @@ export function validateBlockNames(block: Block): void {
 // '|' is deliberately NOT rejected for ISON: ':p:a|b' parses there and reads
 // back correctly, so refusing to write it would make a valid file readable but
 // not writable.
+//
+// Other whitespace, as ISON_WHITESPACE defines it, is refused only at the
+// edge of a part, in both forms. Every reader trims the line, so whitespace
+// at the end of a reference that lands last on it is lost: ':a\u3000' reads
+// back as ':a'. Only that one edge is ever reached by the trim, but every
+// part's edges are refused, for one simple rule. This is the one place the
+// invariant above gives way: ':a\u3000 x' parses, and its reference cannot
+// be written back, because the canonical field order decides which
+// reference lands last. Whitespace inside a part is never trimmed and stays
+// legal.
 const REFERENCE_FORBIDDEN_ISON = ["\t", "\n", "\r", " "];
 export const REFERENCE_FORBIDDEN_ISONL = [...REFERENCE_FORBIDDEN_ISON, "|"];
 
@@ -440,6 +450,16 @@ export function validateReference(
           `reference ${label} ${JSON.stringify(value)} contains ${describeChar(ch)}; ` +
           `a reference is written as ':type:id' with no quoting, so it has no ` +
           `unambiguous ISON encoding`
+        );
+      }
+    }
+    const edges: Array<[string, string]> = [["starts", value.charAt(0)], ["ends", value.charAt(value.length - 1)]];
+    for (const [edge, ch] of edges) {
+      if (ch && ISON_WHITESPACE.test(ch)) {
+        throw new ISONNameError(
+          `reference ${label} ${JSON.stringify(value)} ${edge} with ${describeChar(ch)}; ` +
+          `every reader trims the line, so whitespace at the edge of a reference part ` +
+          `has no unambiguous ISON encoding`
         );
       }
     }

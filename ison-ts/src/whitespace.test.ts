@@ -10,6 +10,7 @@ import {
   Block,
   Row,
   ISONNameError,
+  Reference,
 } from "./index";
 
 // Every writer, paired with the reader for its format.
@@ -87,5 +88,34 @@ describe("Unicode whitespace in names", () => {
     it(`${label}: refuses a block name holding U+00A0`, () => {
       expect(() => write(doc(["id"], [{ id: 1 }], "t\u00a0"))).toThrow(ISONNameError);
     });
+  }
+});
+
+describe("Unicode whitespace at the edge of a reference part", () => {
+  // A reference is written bare, so whitespace at its end is trimmed away when
+  // it lands last on the line: :a\u3000 read back as :a. Every part's edges
+  // are refused, for one simple rule; whitespace inside a part stays legal.
+  const refDoc = (ref: Reference) => doc(["id", "ref"], [{ id: 1, ref }]);
+  const refused = [
+    new Reference("a\u3000"),
+    new Reference("\u00a0a"),
+    new Reference("a", "p\u00a0"),
+    new Reference("a", "\u2028p"),
+    new Reference("a\ufeff"),
+  ];
+  const kept = [new Reference("a\u00a0b"), new Reference("x", "p\u3000q")];
+  for (const [label, write, read] of WRITERS) {
+    for (const ref of refused) {
+      it(`${label}: refuses ${JSON.stringify(ref.toIson())}`, () => {
+        expect(() => write(refDoc(ref))).toThrow(/^reference /);
+        expect(() => write(refDoc(ref))).toThrow(ISONNameError);
+      });
+    }
+    for (const ref of kept) {
+      it(`${label}: round-trips ${JSON.stringify(ref.toIson())}`, () => {
+        const back = read(write(refDoc(ref))).blocks[0].rows[0].ref as Reference;
+        expect([back.id, back.type]).toEqual([ref.id, ref.type]);
+      });
+    }
   }
 });

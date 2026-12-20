@@ -189,6 +189,10 @@ A reference is written as `:type:id` with **no quoting**. Every other value pass
 
 A reference `id` or `type` may not contain space, tab, newline or carriage return. In **ISONL** the pipe is additionally forbidden, because it ends the field.
 
+A reference `id` or `type` also may not **start or end** with [whitespace](#whitespace), in either form. Every reader trims the line, so whitespace at the end of a reference that lands last on it is lost: `:a\u3000` reads back as `:a`. Only that one edge is ever reached by the trim, but every part's edges are refused, for one simple rule. Whitespace *inside* a part is never trimmed, round-trips in all seven, and stays legal: `:a\u00a0b` and `:p\u3000q:x` are pinned by the `reference_whitespace` corpus case.
+
+This is the one place the rule below gives way, the same exception as for names. `:a\u3000 x` parses — the reference is not last, so nothing trims it — and the reference cannot be written back, because the canonical field order, not the author, decides which reference lands last. The `built/reference_*` cases pin the refusal.
+
 That asymmetry is deliberate, and it follows from a rule that governs all of this section:
 
 > **Each form rejects exactly what it cannot parse, and nothing more.**

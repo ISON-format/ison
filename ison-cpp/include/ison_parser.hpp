@@ -624,6 +624,16 @@ inline void validate_block_names(const Block& block) {
 // back. '|' is absent from the ISON set on purpose: ":p:a|b" parses there and
 // reads back correctly, so refusing to write it would make a valid file
 // readable but not writable. ISONL cannot parse one, so it rejects it.
+//
+// Other whitespace, as is_ison_whitespace defines it, is refused only at the
+// edge of a part, in both forms. Every other reader trims the line with a
+// Unicode-aware trim, so whitespace at the end of a reference that lands last
+// on it is lost: ":a\u3000" reads back as ":a". Only that one edge is ever
+// reached by the trim, but every part's edges are refused, for one simple
+// rule. This is the one place the invariant above gives way: ":a\u3000 x"
+// parses, and its reference cannot be written back, because the canonical
+// field order decides which reference lands last. Whitespace inside a part is
+// never trimmed and stays legal.
 inline bool reference_char_forbidden(char c, bool isonl) {
     if (c == ' ' || c == '\t' || c == '\n' || c == '\r') return true;
     return isonl && c == '|';
@@ -639,6 +649,28 @@ inline void validate_reference_part(const std::string& label,
                 describe_char(value[i]) + "; a reference is written as ':type:id' with "
                 "no quoting, so it has no unambiguous ISON encoding");
         }
+    }
+    if (value.empty()) return;
+
+    size_t len = 1;
+    uint32_t first = utf8_decode(value, 0, len);
+    // The last code point starts at the last byte that is not a continuation
+    // byte, at most three bytes back.
+    size_t start = value.size() - 1;
+    while (start > 0 && value.size() - start < 4 &&
+           (static_cast<unsigned char>(value[start]) & 0xC0) == 0x80) {
+        --start;
+    }
+    uint32_t last = utf8_decode(value, start, len);
+
+    const char* edge = is_ison_whitespace(first) ? "starts" :
+                       is_ison_whitespace(last) ? "ends" : NULL;
+    if (edge) {
+        throw ISONNameError(
+            "reference " + label + " '" + value + "' " + edge + " with " +
+            describe_char(is_ison_whitespace(first) ? first : last) +
+            "; every reader trims the line, so whitespace at the edge of a "
+            "reference part has no unambiguous ISON encoding");
     }
 }
 

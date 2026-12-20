@@ -21,7 +21,9 @@ from .validators import (
 from .exceptions import ValidationError, FieldError
 # The parent package loads this one lazily (ison_parser.__getattr__), so it is
 # fully initialised by the time this import runs.
+from .. import Reference as _CoreReference
 from .. import Serializer as _Serializer
+from .. import _validate_reference
 
 
 T = TypeVar("T", bound="ISONModel")
@@ -640,6 +642,10 @@ def _value_to_ison(value: Any) -> str:
         return "true" if value else "false"
 
     if isinstance(value, Reference):
+        # Held to the serializer's rule for references, as strings are held to
+        # its quoting: a reference is written bare, so one it cannot carry is
+        # refused rather than written as different data.
+        _validate_reference(_CoreReference(id=str(value.id), type=value.ref_type))
         return value.to_ison()
 
     if isinstance(value, (int, float)):

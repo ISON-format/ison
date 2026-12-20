@@ -1632,8 +1632,31 @@ fn validate_block_names(block: &Block) -> Result<()> {
 /// `|` is deliberately absent from the ISON set: `:p:a|b` parses there and
 /// reads back correctly, so refusing to write it would make a valid file
 /// readable but not writable. ISONL cannot parse one, so it rejects it.
+///
+/// Whitespace other than these four, as `is_ison_whitespace` defines it, is
+/// refused only at the edge of a part, in both forms - see
+/// `reference_edge_whitespace`.
 const REFERENCE_FORBIDDEN_ISON: [char; 4] = [' ', '\t', '\n', '\r'];
 const REFERENCE_FORBIDDEN_ISONL: [char; 5] = [' ', '\t', '\n', '\r', '|'];
+
+/// The whitespace at either edge of a reference part, and which edge.
+///
+/// Every reader trims the line, so whitespace at the end of a reference that
+/// lands last on it is lost: `:a\u{3000}` reads back as `:a`. Only that one
+/// edge is ever reached by the trim, but every part's edges are refused, for
+/// one simple rule. This is the one place the invariant above gives way:
+/// `:a\u{3000} x` parses, and its reference cannot be written back, because
+/// the canonical field order decides which reference lands last. Whitespace
+/// inside a part is never trimmed and stays legal.
+fn reference_edge_whitespace(value: &str) -> Option<(&'static str, char)> {
+    if let Some(c) = value.chars().next().filter(|&c| is_ison_whitespace(c)) {
+        return Some(("starts", c));
+    }
+    if let Some(c) = value.chars().next_back().filter(|&c| is_ison_whitespace(c)) {
+        return Some(("ends", c));
+    }
+    None
+}
 
 /// Reject a reference that cannot be written and read back unchanged.
 fn validate_reference(r: &Reference, forbidden: &[char]) -> Result<()> {
@@ -1647,6 +1670,18 @@ fn validate_reference(r: &Reference, forbidden: &[char]) -> Result<()> {
                     "reference {} '{}' contains {}; a reference is written as ':type:id' with no quoting, so it has no unambiguous ISON encoding",
                     label,
                     value,
+                    describe_char(c)
+                ),
+                line: None,
+            });
+        }
+        if let Some((edge, c)) = reference_edge_whitespace(value) {
+            return Err(ISONError {
+                message: format!(
+                    "reference {} '{}' {} with {}; every reader trims the line, so whitespace at the edge of a reference part has no unambiguous ISON encoding",
+                    label,
+                    value,
+                    edge,
                     describe_char(c)
                 ),
                 line: None,
@@ -3140,6 +3175,50 @@ id name email
         let doc = make_string_block("table", "t\u{a0}", &["id"], vec![row]);
         for (label, write, _) in writers() {
             assert!(write(&doc).is_err(), "{label} accepted a block name holding U+00A0");
+        }
+    }
+
+    fn ref_doc(r: Reference) -> Document {
+        // The reference sits in the last column, where a reader's line trim
+        // would reach it.
+        let mut row = Row::new();
+        row.insert("id".to_string(), Value::Int(1));
+        row.insert("ref".to_string(), Value::Reference(r));
+        make_string_block("table", "t", &["id", "ref"], vec![row])
+    }
+
+    #[test]
+    fn test_reference_edge_whitespace_rejected() {
+        // A reference is written bare, so whitespace at its end is trimmed
+        // away when it lands last on the line: :a\u{3000} read back as :a.
+        // Every part's edges are refused, for one simple rule.
+        let cases = [
+            Reference::new("a\u{3000}"),
+            Reference::new("\u{a0}a"),
+            Reference::with_type("a", "p\u{a0}"),
+            Reference::with_type("a", "\u{2028}p"),
+            Reference::new("a\u{feff}"),
+        ];
+        for r in cases {
+            let doc = ref_doc(r.clone());
+            for (label, write, _) in writers() {
+                let err = write(&doc).expect_err(&format!("{label} accepted {r:?}"));
+                assert!(err.message.starts_with("reference "), "{label}: {}", err.message);
+            }
+        }
+    }
+
+    #[test]
+    fn test_reference_internal_whitespace_roundtrips() {
+        // Whitespace other than space and tab inside a part is not trimmed, and
+        // stays legal.
+        for r in [Reference::new("a\u{a0}b"), Reference::with_type("x", "p\u{3000}q")] {
+            let doc = ref_doc(r.clone());
+            for (label, write, read) in writers() {
+                let out = write(&doc).unwrap_or_else(|e| panic!("{label} refused {r:?}: {e}"));
+                let back = read(&out).unwrap();
+                assert_eq!(back.blocks[0].rows, doc.blocks[0].rows, "{label}: {out:?}");
+            }
         }
     }
 

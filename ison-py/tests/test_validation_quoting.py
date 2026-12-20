@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from ison_parser import loads
-from ison_parser.validation import ObjectModel, TableModel
+from ison_parser import ISONNameError, loads
+from ison_parser.validation import ObjectModel, Reference, TableModel
 
 
 class Note(ObjectModel):
@@ -52,3 +52,24 @@ def test_to_ison_table_round_trips(align: bool) -> None:
     out = Item.to_ison_table(models, align=align)
     rows = loads(out).blocks[0].rows
     assert [r["text"] for r in rows] == VALUES, out
+
+
+class Link(ObjectModel):
+    __ison_block__ = "object.link"
+    target: Reference
+
+
+@pytest.mark.parametrize("ref", [
+    Reference("a\u3000"),          # whitespace at the edge is trimmed away
+    Reference("a", "p\u00a0"),
+    Reference("a b"),               # a space splits the row
+], ids=["id-trailing-ideographic", "type-trailing-nbsp", "id-space"])
+def test_unwritable_reference_is_refused(ref: Reference) -> None:
+    with pytest.raises(ISONNameError, match="^reference"):
+        Link(target=ref).to_ison()
+
+
+def test_internal_whitespace_reference_round_trips() -> None:
+    out = Link(target=Reference("a\u00a0b", "p")).to_ison()
+    back = loads(out).blocks[0].rows[0]["target"]
+    assert (back.id, back.type) == ("a\u00a0b", "p"), out

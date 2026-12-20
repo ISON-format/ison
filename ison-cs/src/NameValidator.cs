@@ -134,6 +134,16 @@ namespace IsonParser
         // ":p:a|b" parses there and reads back correctly, so refusing to write
         // it would make a valid file readable but not writable. ISONL cannot
         // parse one, so it rejects it.
+        //
+        // Other whitespace, as IsonWhitespace defines it, is refused only at
+        // the edge of a part, in both forms. Every reader trims the line, so
+        // whitespace at the end of a reference that lands last on it is lost:
+        // ":a\u3000" reads back as ":a". Only that one edge is ever reached by
+        // the trim, but every part's edges are refused, for one simple rule.
+        // This is the one place the invariant above gives way: ":a\u3000 x"
+        // parses, and its reference cannot be written back, because the
+        // canonical field order decides which reference lands last. Whitespace
+        // inside a part is never trimmed and stays legal.
         private static readonly char[] ReferenceForbiddenIson = { ' ', '\t', '\n', '\r' };
         private static readonly char[] ReferenceForbiddenIsonl = { ' ', '\t', '\n', '\r', '|' };
 
@@ -153,6 +163,16 @@ namespace IsonParser
                         "a reference is written as ':type:id' with no quoting, so it has no " +
                         "unambiguous ISON encoding");
                 }
+
+                string value = part.Item2;
+                if (value.Length > 0 && IsonWhitespace.Is(value[0]))
+                {
+                    throw EdgeWhitespace(part.Item1, value, "starts", value[0]);
+                }
+                if (value.Length > 0 && IsonWhitespace.Is(value[value.Length - 1]))
+                {
+                    throw EdgeWhitespace(part.Item1, value, "ends", value[value.Length - 1]);
+                }
             }
 
             if (string.IsNullOrEmpty(reference.Id))
@@ -160,6 +180,11 @@ namespace IsonParser
                 throw new IsonNameException("reference id is empty");
             }
         }
+
+        private static IsonNameException EdgeWhitespace(string label, string value, string edge, char c) =>
+            new IsonNameException(
+                $"reference {label} '{value}' {edge} with {Describe(c)}; every reader trims the line, " +
+                "so whitespace at the edge of a reference part has no unambiguous ISON encoding");
 
         /// <summary>Check every reference a block will emit.</summary>
         internal static void ValidateRowReferences(Block block, bool isonl)
