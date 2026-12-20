@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+> **Canonical bytes change.** Strings holding whitespace other than space and
+> tab, and strings starting with `---`, are now quoted, so documents containing
+> them serialize differently. Anything storing ISONCS hashes of such documents
+> will see them move once.
+
+### Fixed
+
+- **Unicode Whitespace Was Lost At Line Edges (CRITICAL)**: every reader trims each line with its language's Unicode-aware trim, but the writer quoted only strings containing a space, tab, newline or CR. A string holding other whitespace -- U+00A0, U+3000, U+0085, U+2028, `\x0b`, `\x0c` and the rest -- was written bare and lost that whitespace at either end of a line: `"a\u3000"` as the last cell read back as `"a"`, and `"\u00a0"` alone read back as a blank line that ended the block. A string holding any whitespace is now quoted, in all four serializers (ISON, canonical ISON, ISONL, canonical ISONL). The set is the union of what the seven readers trim -- Unicode `White_Space`, plus U+001C..U+001F (Python) and U+FEFF (JavaScript) -- so all seven quote the same strings and emit the same bytes.
+- **A Cell Holding `---` Became The Summary Separator**: a one-column row holding `---` was written bare and read back as the summary separator, and the rows after it were lost. A string starting with `---` is now quoted in ISON. This reader takes any line starting with `---` as the separator, so `----` and `---x` were lost the same way; the prefix is quoted, not only the exact string. ISONL has no separator and is unchanged.
+
+### Changed
+
+- **Names Holding Unicode Whitespace Are Refused**: a header is trimmed like a row, so a field named `t\u3000` written last read back as `t`. A field name, block kind or block name holding any whitespace in the set above now raises `ISONNameError`, as a name holding a space already did. Whitespace inside a name is refused too, not only at its ends, because some readers split the header on Unicode whitespace. Unlike the 1.1.0 rule this can refuse a name that was parsed: a header such as `id a\u00a0b` reads, and now cannot be written back.
+
 ## [1.2.0] - 2026-09-03
 
 > **Canonical bytes change.** Documents containing integral floats serialize

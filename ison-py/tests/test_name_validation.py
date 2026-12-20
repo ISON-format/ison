@@ -50,7 +50,12 @@ ALL_MODES = pytest.mark.parametrize("dump", [
     "a|b",          # ISONL delimiter
     "#flag",        # line-initial '#' is a comment
     "",
-], ids=["space", "tab", "newline", "cr", "colon", "pipe", "hash-prefix", "empty"])
+    "t\u3000",     # every reader trims the line, so whitespace at its end is lost
+    "a\u00a0b",    # and some readers split the header on Unicode whitespace
+    "\u2028t",
+    "t\x0b",
+], ids=["space", "tab", "newline", "cr", "colon", "pipe", "hash-prefix", "empty",
+        "ideographic-space", "nbsp", "line-separator", "vertical-tab"])
 def test_unwritable_field_name_is_rejected(dump, field: str) -> None:
     with pytest.raises(ISONNameError, match="field"):
         dump(_doc(field=field))
@@ -64,7 +69,10 @@ def test_unwritable_field_name_is_rejected(dump, field: str) -> None:
     ("a.b", "t"),      # header splits on the first '.', so a dot in the kind moves the boundary
     ("", "t"),
     ("table", ""),
-], ids=["name-space", "kind-space", "name-tab", "kind-dot", "kind-empty", "name-empty"])
+    ("table", "t\u00a0"),
+    ("table\u3000", "t"),
+], ids=["name-space", "kind-space", "name-tab", "kind-dot", "kind-empty", "name-empty",
+        "name-nbsp", "kind-ideographic-space"])
 def test_unwritable_block_name_is_rejected(dump, kind: str, name: str) -> None:
     with pytest.raises(ISONNameError, match="block"):
         dump(_doc(kind=kind, name=name))
