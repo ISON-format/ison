@@ -243,19 +243,47 @@
         }
     }
 
+    // Whitespace that some ISON reader strips or splits on.
+    //
+    // Every reader trims each line before reading it, with its language's own
+    // Unicode-aware trim, so whitespace at either end of a line is lost. A
+    // value holding any of these characters is therefore quoted, and a name
+    // holding one is refused. The set is the union across the seven
+    // implementations, so that all of them quote the same values and emit the
+    // same bytes: Unicode White_Space (Rust, Go and C# trim exactly this; it
+    // includes U+0085, which String.prototype.trim here does not), plus
+    // U+001C..U+001F, which Python's str.strip removes, plus U+FEFF, which
+    // String.prototype.trim removes.
+    const ISON_WHITESPACE =
+        /[\t\n\v\f\r \u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+
+    // Whether a bare value would be read as the '---' summary separator. This
+    // reader, ison-py, ison-cs and ison-cpp take any line starting with '---'
+    // as the separator; ison-rust, ison-ts and ison-go only a line that is
+    // exactly '---'. A value is quoted if any reader would misread it.
+    function looksLikeSummarySeparator(s) {
+        return s.startsWith('---');
+    }
+
     // =============================================================================
     // Name validation
     // =============================================================================
     //
     // Names from loads() are safe by construction - the parser could not have
-    // produced them otherwise. These rules exist for the other path: a Document
+    // produced them otherwise - with one exception: a header can carry
+    // whitespace other than space and tab inside a name ('id a\u00a0b'), which
+    // is refused because it is not portable. These rules exist for the other path: a Document
     // built in code whose names never had to survive a parse.
     //
     // Each forbidden character is one the reader gives a meaning to:
     //
-    //   space, tab   the field header is whitespace-separated, so 'first name'
-    //                reads back as two fields
-    //   newline, CR  ends the header line
+    //   whitespace   as ISON_WHITESPACE defines it: the field header is
+    //                whitespace-separated, so 'first name' reads back as two
+    //                fields; newline and CR end the header line; and every
+    //                reader trims the line, so whitespace such as U+3000 at
+    //                either end of it is lost. Refused anywhere in a name, not
+    //                only at its ends, because some readers split the header
+    //                on Unicode whitespace.
     //   ':'          separates a field name from its type ('id:int')
     //   '|'          the ISONL field delimiter
     //   '#'          a comment, but only line-initial - 'a#b' is unambiguous
@@ -263,26 +291,36 @@
     //
     // '.' is deliberately absent for field names: dotted keys address nested
     // values and flat keys containing dots round-trip correctly.
-    const NAME_FORBIDDEN_CHARS = ['\t', '\n', '\r', ' '];
-    const FIELD_FORBIDDEN_CHARS = [...NAME_FORBIDDEN_CHARS, ':', '|'];
+    const FIELD_FORBIDDEN_CHARS = [':', '|'];
 
     const CHAR_NAMES = {
         ' ': 'a space', '\t': 'a tab', '\n': 'a newline', '\r': 'a carriage return',
     };
 
     function describeChar(ch) {
-        return CHAR_NAMES[ch] || JSON.stringify(ch);
+        if (CHAR_NAMES[ch]) return CHAR_NAMES[ch];
+        if (ISON_WHITESPACE.test(ch)) {
+            return `whitespace U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+        }
+        return JSON.stringify(ch);
+    }
+
+    /** The first character of `value` that a name may not hold, or null. */
+    function firstForbidden(value, extra = []) {
+        for (const ch of value) {
+            if (ISON_WHITESPACE.test(ch) || extra.includes(ch)) return ch;
+        }
+        return null;
     }
 
     /** Reject a field name that cannot be written and read back unchanged. */
     function validateFieldName(name) {
-        for (const ch of FIELD_FORBIDDEN_CHARS) {
-            if (name.includes(ch)) {
-                throw new ISONNameError(
-                    `field name ${JSON.stringify(name)} contains ${describeChar(ch)}, ` +
-                    `which has no unambiguous ISON encoding`
-                );
-            }
+        const ch = firstForbidden(name, FIELD_FORBIDDEN_CHARS);
+        if (ch !== null) {
+            throw new ISONNameError(
+                `field name ${JSON.stringify(name)} contains ${describeChar(ch)}, ` +
+                `which has no unambiguous ISON encoding`
+            );
         }
         if (name.startsWith('#')) {
             throw new ISONNameError(
@@ -298,13 +336,12 @@
     /** Reject a block header that cannot be written and read back unchanged. */
     function validateBlockName(kind, name) {
         for (const [label, value] of [['kind', kind], ['name', name]]) {
-            for (const ch of NAME_FORBIDDEN_CHARS) {
-                if (value.includes(ch)) {
-                    throw new ISONNameError(
-                        `block ${label} ${JSON.stringify(value)} contains ${describeChar(ch)}, ` +
-                        `which has no unambiguous ISON encoding`
-                    );
-                }
+            const ch = firstForbidden(value);
+            if (ch !== null) {
+                throw new ISONNameError(
+                    `block ${label} ${JSON.stringify(value)} contains ${describeChar(ch)}, ` +
+                    `which has no unambiguous ISON encoding`
+                );
             }
             if (!value) {
                 throw new ISONNameError(`block ${label} is empty`);
@@ -995,11 +1032,8 @@
             // comment) and silently lose data. A bare value matching
             // 'kind.name' would be mistaken for a block header on re-parse.
             const needsQuote = (
-                s.includes(' ') ||
-                s.includes('\t') ||
+                ISON_WHITESPACE.test(s) ||
                 s.includes('"') ||
-                s.includes('\n') ||
-                s.includes('\r') ||
                 s.includes('\\') ||
                 s.startsWith('#') ||
                 s === 'true' ||
@@ -1008,7 +1042,8 @@
                 s === '~' ||
                 s.startsWith(':') ||
                 Serializer._looksLikeNumber(s) ||
-                Serializer._looksLikeBlockHeader(s)
+                Serializer._looksLikeBlockHeader(s) ||
+                looksLikeSummarySeparator(s)
             );
 
             if (needsQuote) {
@@ -1892,11 +1927,8 @@
             }
 
             const needsQuote = (
-                s.includes(' ') ||
-                s.includes('\t') ||
+                ISON_WHITESPACE.test(s) ||
                 s.includes('"') ||
-                s.includes('\n') ||
-                s.includes('\r') ||
                 s.includes('\\') ||
                 s.includes('|') ||
                 s.startsWith('#') ||
