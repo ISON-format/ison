@@ -128,6 +128,8 @@ def _classify(exc: Exception) -> str:
     holds a token and each implementation supplies this shim.
     """
     text = str(exc).lower()
+    if text.startswith("reference"):
+        return "INVALID_REFERENCE"
     if "field" in text:
         return "INVALID_FIELD_NAME"
     if "block" in text:
@@ -149,15 +151,28 @@ def test_built_case_matches_verdict(case: str, mode: str) -> None:
     if not err_path.exists() and not out_path.exists():
         pytest.skip(f"{case} has no {mode} verdict")
 
-    data = json.loads(_read(BUILT / f"{case}.build.json"))
+    doc = _build(case)
     dump = BUILT_MODES[mode]
 
     if err_path.exists():
         with pytest.raises(ISONError) as excinfo:
-            dump(from_dict(data))
+            dump(doc)
         assert _classify(excinfo.value) == _read(err_path).strip()
     else:
-        assert dump(from_dict(data)).rstrip("\n") == _read(out_path).rstrip("\n")
+        assert dump(doc).rstrip("\n") == _read(out_path).rstrip("\n")
+
+
+def _build(case: str):
+    """The Document a case describes: data JSON through from_dict, or, for a
+    document that parses but must not be written back, ISON through loads."""
+    json_path = BUILT / f"{case}.build.json"
+    ison_path = BUILT / f"{case}.build.ison"
+    assert json_path.exists() != ison_path.exists(), (
+        f"{case} needs exactly one of .build.json and .build.ison"
+    )
+    if ison_path.exists():
+        return loads(_read(ison_path))
+    return from_dict(json.loads(_read(json_path)))
 
 
 def test_cases_manifest_matches_the_directory() -> None:

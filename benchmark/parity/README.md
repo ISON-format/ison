@@ -43,6 +43,7 @@ implementation, with LF line endings and UTF-8 encoding.
 | `header_lookalike` | Values shaped like `kind.name` must be quoted |
 | `null_tilde` | Both spec'd null spellings (`~` and `null`) parse as null; the literal string `"~"` stays quoted |
 | `unicode_whitespace` | Values holding whitespace other than space and tab (U+00A0, U+3000, U+2028, `\x0b`, U+0085, `\x0c`, `\x1c`, U+FEFF) are quoted, as the first, last and only cell |
+| `reference_whitespace` | Whitespace other than space and tab *inside* a reference part stays legal and round-trips (`:a\u00a0b`, `:p\u3000q:x`); at a part's edge it is refused, see `built/reference_*` |
 | `summary_lookalike` | Values starting with `---` are quoted in ISON so no reader takes them for the summary separator; ISONL leaves them bare |
 
 ## Regenerating
@@ -154,3 +155,12 @@ passes byte-for-byte everywhere.
     separator. ison-py, ison-js, ison-cs and ison-cpp take any line *starting*
     with `---` as the separator, ison-rust, ison-ts and ison-go only the exact
     line, so every ISON writer now quotes the prefix. See `summary_lookalike`.
+
+13. **Unicode whitespace at the end of a reference was lost (all seven).** A
+    reference is written bare, so `:a\u3000` as the last cell read back as
+    `:a`. Writers refused only space, tab, newline and CR in a reference. All
+    seven now also refuse whitespace from the shared set at either edge of the
+    id or type; inside a part it stays legal. A reference like that can still
+    be parsed when it is not last on its line, which is why its `built/` cases
+    are given as `.build.ison` rather than JSON. See `reference_whitespace` and
+    `built/reference_*`.

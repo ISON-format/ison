@@ -10,6 +10,7 @@ null_tilde
 numeric_keys
 ordinal_keys
 quoting
+reference_whitespace
 references
 scrambled_fields
 summary

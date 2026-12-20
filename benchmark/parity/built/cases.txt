@@ -8,3 +8,6 @@ field_name_ideographic_space
 field_name_pipe
 field_name_space
 field_name_tab
+reference_id_leading_nbsp
+reference_id_trailing_ideographic_space
+reference_type_trailing_nbsp

@@ -14,6 +14,12 @@ It found one real deviation in the published releases: a reference whose id
 contains '|' emitted an ISONL line with three pipes, which is unreadable --
 silently written, failing later at read, in another process.
 
+There is one documented exception, deliberately absent from CASES: a name or a
+reference with whitespace other than space and tab at its edge (`:a\u3000 x`,
+`t\u3000 id`). It parses when it is not last on its line, and is refused on
+write, because the canonical order decides what lands last, where the reader's
+line trim would take it. ISONCS.md states the exception, and built/ pins it.
+
 Run:  python benchmark/parity/reference_sweep.py [path-to-ison-py-src]
 """
 
