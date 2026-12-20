@@ -5,7 +5,7 @@
  * ISON is a minimal, LLM-friendly data serialization format optimized for AI/ML workflows.
  */
 
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 
 // =============================================================================
 // Types

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.3.0] - 2026-12-20
 
 > **Canonical bytes change.** Strings holding whitespace other than space and
 > tab, and strings starting with `---`, are now quoted, so documents containing

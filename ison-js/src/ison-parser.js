@@ -16,7 +16,7 @@
  *   const jsonObj = doc.toDict();
  *
  * Author: Mahesh Vaikri
- * Version: 1.2.0
+ * Version: 1.3.0
  */
 
 (function(global) {
@@ -2194,7 +2194,7 @@
         isonlStream,
 
         // Version
-        version: '1.0.2'
+        version: '1.3.0'
     };
 
     // Export for different environments
