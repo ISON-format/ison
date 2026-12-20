@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <cmath>
 
 // C++17 detection
@@ -257,14 +258,20 @@ public:
 // =============================================================================
 //
 // Names from loads() are safe by construction - the parser could not have
-// produced them otherwise. These rules exist for the other path: a Document
+// produced them otherwise - with one exception: a header can carry whitespace
+// other than space and tab inside a name ("id a\u00a0b"), which is refused
+// because it is not portable. These rules exist for the other path: a Document
 // built in code whose names never had to survive a parse.
 //
 // Each forbidden character is one the reader gives a meaning to:
 //
-//   space, tab   the field header is whitespace-separated, so "first name"
-//                reads back as two fields
-//   newline, CR  ends the header line
+//   whitespace   as is_ison_whitespace defines it: the field header is
+//                whitespace-separated, so "first name" reads back as two
+//                fields; newline and CR end the header line; and every other
+//                reader trims the line with a Unicode-aware trim, so
+//                whitespace such as U+3000 at either end of it is lost.
+//                Refused anywhere in a name, not only at its ends, because
+//                some readers split the header on Unicode whitespace.
 //   ':'          separates a field name from its type ("id:int")
 //   '|'          the ISONL field delimiter
 //   '#'          a comment, but only line-initial - "a#b" is unambiguous and
@@ -310,32 +317,107 @@ inline std::string format_double(double d) {
     return s;
 }
 
-inline bool name_char_forbidden(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+// Decode the UTF-8 sequence starting at s[i] into a code point, and set len to
+// its length in bytes. A malformed or truncated sequence decodes as its lead
+// byte with length 1, so scanning always moves forward.
+inline uint32_t utf8_decode(const std::string& s, size_t i, size_t& len) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    size_t need;
+    uint32_t cp;
+    if (c < 0x80) { len = 1; return c; }
+    else if ((c & 0xE0) == 0xC0) { need = 1; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { need = 2; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { need = 3; cp = c & 0x07; }
+    else { len = 1; return c; }
+    if (i + need >= s.size()) { len = 1; return c; }
+    for (size_t k = 1; k <= need; ++k) {
+        unsigned char cc = static_cast<unsigned char>(s[i + k]);
+        if ((cc & 0xC0) != 0x80) { len = 1; return c; }
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    len = need + 1;
+    return cp;
 }
 
-inline bool field_char_forbidden(char c) {
-    return name_char_forbidden(c) || c == ':' || c == '|';
+// Whether some ISON reader treats the code point cp as whitespace.
+//
+// Every other reader trims each line before reading it, with its language's
+// own Unicode-aware trim, so whitespace at either end of a line is lost. This
+// reader trims only ASCII whitespace, but the bytes it writes must read back
+// everywhere. A value holding any of these characters is therefore quoted, and
+// a name holding one is refused. The set is the union across the seven
+// implementations, so that all of them quote the same values and emit the
+// same bytes:
+//
+//   - Unicode White_Space: Rust's char::is_whitespace, Go's unicode.IsSpace,
+//     C#'s char.IsWhiteSpace. Includes U+0085, U+00A0, U+2028, U+3000.
+//   - U+001C..U+001F: Python's str.strip removes them.
+//   - U+FEFF: JavaScript's String.prototype.trim removes it.
+inline bool is_ison_whitespace(uint32_t cp) {
+    return (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x20) ||
+           cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+           cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF;
 }
 
-inline std::string describe_char(char c) {
-    switch (c) {
+inline bool has_ison_whitespace(const std::string& s) {
+    size_t len = 1;
+    for (size_t i = 0; i < s.size(); i += len) {
+        if (is_ison_whitespace(utf8_decode(s, i, len))) return true;
+    }
+    return false;
+}
+
+// Whether a bare value would be read as the "---" summary separator. This
+// reader, ison-py, ison-js and ison-cs take any line starting with "---" as the
+// separator; ison-rust, ison-ts and ison-go only a line that is exactly "---".
+// A value is quoted if any reader would misread it.
+inline bool looks_like_summary_separator(const std::string& s) {
+    return s.compare(0, 3, "---") == 0;
+}
+
+inline bool name_char_forbidden(uint32_t cp) {
+    return is_ison_whitespace(cp);
+}
+
+inline bool field_char_forbidden(uint32_t cp) {
+    return name_char_forbidden(cp) || cp == ':' || cp == '|';
+}
+
+inline std::string describe_char(uint32_t cp) {
+    switch (cp) {
         case ' ':  return "a space";
         case '\t': return "a tab";
         case '\n': return "a newline";
         case '\r': return "a carriage return";
-        default:   return std::string("'") + c + "'";
+        default:
+            if (is_ison_whitespace(cp)) {
+                char buf[16];
+                std::snprintf(buf, sizeof(buf), "U+%04X", static_cast<unsigned>(cp));
+                return std::string("whitespace ") + buf;
+            }
+            return std::string("'") + static_cast<char>(cp) + "'";
     }
+}
+
+// The first code point in value for which forbidden is true, or -1 as a
+// sentinel (no code point is that large).
+inline int64_t first_forbidden(const std::string& value, bool (*forbidden)(uint32_t)) {
+    size_t len = 1;
+    for (size_t i = 0; i < value.size(); i += len) {
+        uint32_t cp = utf8_decode(value, i, len);
+        if (forbidden(cp)) return static_cast<int64_t>(cp);
+    }
+    return -1;
 }
 
 // Reject a field name that cannot be written and read back unchanged.
 inline void validate_field_name(const std::string& name) {
-    for (size_t i = 0; i < name.size(); ++i) {
-        if (field_char_forbidden(name[i])) {
-            throw ISONNameError(
-                "field name '" + name + "' contains " + describe_char(name[i]) +
-                ", which has no unambiguous ISON encoding");
-        }
+    int64_t bad = first_forbidden(name, field_char_forbidden);
+    if (bad >= 0) {
+        throw ISONNameError(
+            "field name '" + name + "' contains " + describe_char(static_cast<uint32_t>(bad)) +
+            ", which has no unambiguous ISON encoding");
     }
     if (!name.empty() && name[0] == '#') {
         throw ISONNameError(
@@ -353,12 +435,11 @@ inline void validate_block_name(const std::string& kind, const std::string& name
     const std::string* values[2] = {&kind, &name};
     for (int p = 0; p < 2; ++p) {
         const std::string& value = *values[p];
-        for (size_t i = 0; i < value.size(); ++i) {
-            if (name_char_forbidden(value[i])) {
-                throw ISONNameError(
-                    std::string("block ") + labels[p] + " '" + value + "' contains " +
-                    describe_char(value[i]) + ", which has no unambiguous ISON encoding");
-            }
+        int64_t bad = first_forbidden(value, name_char_forbidden);
+        if (bad >= 0) {
+            throw ISONNameError(
+                std::string("block ") + labels[p] + " '" + value + "' contains " +
+                describe_char(static_cast<uint32_t>(bad)) + ", which has no unambiguous ISON encoding");
         }
         if (value.empty()) {
             throw ISONNameError(std::string("block ") + labels[p] + " is empty");
@@ -1324,22 +1405,17 @@ private:
     static std::string quote_if_needed(const std::string& s) {
         if (s.empty()) return "\"\"";
 
-        // '\r' and '\\' would be emitted raw and corrupt on re-parse; a
-        // leading '#' would turn the line into a comment (or an inline
-        // comment) and silently lose data.
+        // Whitespace would be trimmed at a line edge by another reader, or
+        // split the row; '\r' and '\\' would be emitted raw and corrupt on
+        // re-parse; a leading '#' would turn the line into a comment (or an
+        // inline comment) and silently lose data; a leading "---" would read
+        // as the summary separator.
         bool needs_quote = (s == "true" || s == "false" || s == "null" || s == "~" ||
-                            s[0] == ':' || s[0] == '#');
-
-        if (!needs_quote) {
-            for (size_t i = 0; i < s.size(); ++i) {
-                char c = s[i];
-                if (c == ' ' || c == '\t' || c == '"' || c == '\n' ||
-                    c == '\r' || c == '\\') {
-                    needs_quote = true;
-                    break;
-                }
-            }
-        }
+                            s[0] == ':' || s[0] == '#' ||
+                            detail::looks_like_summary_separator(s) ||
+                            s.find('"') != std::string::npos ||
+                            s.find('\\') != std::string::npos ||
+                            detail::has_ison_whitespace(s));
 
         if (!needs_quote && looks_like_number(s)) {
             needs_quote = true;
@@ -1876,11 +1952,8 @@ private:
         // and silently drop the rest of the row on re-parse
         bool needs_quote = (s == "true" || s == "false" || s == "null" || s == "~" ||
                            s[0] == ':' || s[0] == '#' ||
-                           s.find(' ') != std::string::npos ||
-                           s.find('\t') != std::string::npos ||
+                           detail::has_ison_whitespace(s) ||
                            s.find('"') != std::string::npos ||
-                           s.find('\n') != std::string::npos ||
-                           s.find('\r') != std::string::npos ||
                            s.find('\\') != std::string::npos ||
                            s.find('|') != std::string::npos);
 

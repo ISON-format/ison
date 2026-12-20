@@ -1197,6 +1197,170 @@ id Ａfield 😀field
 // Main
 // =============================================================================
 
+// =============================================================================
+// Unicode whitespace and summary-separator lookalikes
+// =============================================================================
+//
+// Every reader trims each line with its language's Unicode-aware trim, so a
+// value holding whitespace other than space and tab lost it at a line edge
+// when written bare: "a\u3000" as the last cell read back as "a" in the other
+// ports, and "\u00a0" alone read back as a blank line that ended the block.
+// This reader trims only ASCII whitespace, so the bytes must match the other
+// six rather than its own round trip alone.
+//
+// UTF-8 is spelled as byte escapes: the suite targets C++11 and MSVC, where a
+// \u escape in a narrow literal goes through the system code page. A literal
+// that follows a hex escape is split off so it is not read as more hex.
+
+namespace ws {
+
+typedef std::string (*Writer)(const Document&);
+typedef Document (*Reader)(const std::string&);
+
+std::string w_dumps(const Document& d) { return dumps(d); }
+std::string w_dumps_aligned(const Document& d) { return dumps(d, true); }
+std::string w_canonical(const Document& d) { return dumps_canonical(d); }
+std::string w_isonl(const Document& d) { return dumps_isonl(d); }
+std::string w_canonical_isonl(const Document& d) { return dumps_canonical_isonl(d); }
+Document r_ison(const std::string& t) { return loads(t); }
+Document r_isonl(const std::string& t) { return loads_isonl(t); }
+
+struct Pair { const char* label; Writer write; Reader read; };
+
+const Pair writers[] = {
+    {"dumps", w_dumps, r_ison},
+    {"dumps aligned", w_dumps_aligned, r_ison},
+    {"dumps_canonical", w_canonical, r_ison},
+    {"dumps_isonl", w_isonl, r_isonl},
+    {"dumps_canonical_isonl", w_canonical_isonl, r_isonl},
+};
+const size_t writer_count = sizeof(writers) / sizeof(writers[0]);
+
+Document doc_of(const std::string& name, const std::vector<std::string>& fields,
+                const std::vector<Row>& rows) {
+    Document doc;
+    Block block("table", name);
+    block.fields = fields;
+    block.rows = rows;
+    doc.blocks.push_back(block);
+    return doc;
+}
+
+}  // namespace ws
+
+TEST(unicode_whitespace_values_roundtrip) {
+    const char* values[] = {
+        "a\xC2\xA0",                 // U+00A0
+        "\xE3\x80\x80",              // U+3000
+        "x\xE2\x80\xA8" "y",         // U+2028
+        "\x0B",
+        "\xC2\x85" "z",              // U+0085
+        "\x0C",
+        "\xE2\x80\xA9",              // U+2029
+        "\xE1\x9A\x80",              // U+1680
+        "\xEF\xBB\xBF",              // U+FEFF
+        "\x1C",
+        "a\xE2\x80\xAF",             // U+202F
+        "\xE2\x81\x9F" "b",          // U+205F
+    };
+    for (size_t vi = 0; vi < sizeof(values) / sizeof(values[0]); ++vi) {
+        std::string v = values[vi];
+        std::vector<std::vector<std::string> > layouts;
+        layouts.push_back(std::vector<std::string>{"v", "w"});
+        layouts.push_back(std::vector<std::string>{"w", "v"});
+        layouts.push_back(std::vector<std::string>{"v"});
+        for (size_t li = 0; li < layouts.size(); ++li) {
+            Row row;
+            for (size_t f = 0; f < layouts[li].size(); ++f) {
+                row[layouts[li][f]] = layouts[li][f] == "v" ? v : std::string("x");
+            }
+            Document doc = ws::doc_of("t", layouts[li], std::vector<Row>{row});
+            for (size_t wi = 0; wi < ws::writer_count; ++wi) {
+                std::string out = ws::writers[wi].write(doc);
+                Document back = ws::writers[wi].read(out);
+                if (back.blocks.size() != 1 || back.blocks[0].rows.size() != 1) {
+                    throw std::runtime_error(std::string(ws::writers[wi].label) +
+                        ": wrong shape after " + out);
+                }
+                for (size_t f = 0; f < layouts[li].size(); ++f) {
+                    const std::string& field = layouts[li][f];
+                    if (as_string(back.blocks[0].rows[0].at(field)) != as_string(row.at(field))) {
+                        throw std::runtime_error(std::string(ws::writers[wi].label) +
+                            ": value altered by " + out);
+                    }
+                }
+            }
+            // The other six readers trim Unicode whitespace, so the bytes
+            // themselves must quote it, whatever this reader does.
+            std::string out = dumps(doc);
+            std::string line = out.substr(out.rfind('\n') + 1);
+            ASSERT(line.find('"') != std::string::npos);
+        }
+    }
+}
+
+TEST(summary_separator_lookalike_roundtrip) {
+    // A one-column row holding "---" was written bare and read back as the
+    // summary separator. This reader takes any line starting with "---" as the
+    // separator, so "----" and "---x" were lost the same way.
+    const char* cells[] = {"a", "---", "b", "----", "---x"};
+    std::vector<Row> rows;
+    std::vector<std::string> want;
+    for (size_t i = 0; i < 5; ++i) {
+        Row r;
+        r["v"] = std::string(cells[i]);
+        rows.push_back(r);
+        want.push_back(cells[i]);
+    }
+    std::sort(want.begin(), want.end());
+    Document doc = ws::doc_of("t", std::vector<std::string>{"v"}, rows);
+    for (size_t wi = 0; wi < ws::writer_count; ++wi) {
+        std::string out = ws::writers[wi].write(doc);
+        Document back = ws::writers[wi].read(out);
+        std::vector<std::string> got;
+        for (size_t i = 0; i < back.blocks[0].rows.size(); ++i) {
+            got.push_back(as_string(back.blocks[0].rows[i].at("v")));
+        }
+        std::sort(got.begin(), got.end());
+        if (got != want || back.blocks[0].summary.has_value()) {
+            throw std::runtime_error(std::string(ws::writers[wi].label) + ": rows lost by " + out);
+        }
+    }
+}
+
+TEST(unicode_whitespace_names_rejected) {
+    // A header is trimmed like a row, so a field named "t\u3000" written last
+    // read back as "t" in the other ports.
+    std::vector<Document> docs;
+    {
+        Row r; r["t\xE3\x80\x80"] = static_cast<int64_t>(1);
+        docs.push_back(ws::doc_of("t", std::vector<std::string>{"t\xE3\x80\x80"}, std::vector<Row>{r}));
+    }
+    {
+        Row r; r["a\xC2\xA0" "b"] = static_cast<int64_t>(1);
+        docs.push_back(ws::doc_of("t", std::vector<std::string>{"a\xC2\xA0" "b"}, std::vector<Row>{r}));
+    }
+    {
+        Row r; r["id"] = static_cast<int64_t>(1);
+        docs.push_back(ws::doc_of("t\xC2\xA0", std::vector<std::string>{"id"}, std::vector<Row>{r}));
+    }
+    for (size_t di = 0; di < docs.size(); ++di) {
+        for (size_t wi = 0; wi < ws::writer_count; ++wi) {
+            bool threw = false;
+            try {
+                ws::writers[wi].write(docs[di]);
+            } catch (const ISONNameError&) {
+                threw = true;
+            }
+            if (!threw) {
+                throw std::runtime_error(std::string(ws::writers[wi].label) +
+                    " accepted a name holding Unicode whitespace");
+            }
+        }
+    }
+}
+
+
 int main() {
     std::cout << "=== ISON C++ Parser Tests ===" << std::endl;
     std::cout << "Version: " << ison::VERSION << std::endl;
@@ -1248,6 +1412,9 @@ int main() {
     RUN_TEST(extra_values_rejected);
     RUN_TEST(inline_trailing_comment);
     RUN_TEST(ison_roundtrip_property);
+    RUN_TEST(unicode_whitespace_values_roundtrip);
+    RUN_TEST(summary_separator_lookalike_roundtrip);
+    RUN_TEST(unicode_whitespace_names_rejected);
 
     // JSON
     RUN_TEST(to_json);
