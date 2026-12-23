@@ -22,6 +22,10 @@ function test(name, fn) {
     }
 }
 
+function escapeRegExp(text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function declared(file) {
     const text = fs.readFileSync(path.join(__dirname, '..', 'src', file), 'utf8');
     const values = new Set();
@@ -64,13 +68,13 @@ function check(label, moduleFile, dtsFile) {
             const names = Object.getOwnPropertyNames(cls.prototype)
                 .filter(n => n !== 'constructor' && !n.startsWith('_'));
             for (const n of names) {
-                if (!new RegExp(`(^|\\s)(get |set |static )?${n.replace('$', '\\$')}\\s*[(:?<]`, 'm').test(inherited)) {
+                if (!new RegExp(`(^|\\s)(get |set |static )?${escapeRegExp(n)}\\s*[(:?<]`, 'm').test(inherited)) {
                     missing.push(`${name}.${n}`);
                 }
             }
             for (const n of Object.getOwnPropertyNames(cls).filter(
                 n => typeof cls[n] === 'function' && !['length', 'name', 'prototype'].includes(n) && !n.startsWith('_'))) {
-                if (!new RegExp(`static\\s+${n}\\s*[(<]`).test(body)) missing.push(`${name}.${n} (static)`);
+                if (!new RegExp(`static\\s+${escapeRegExp(n)}\\s*[(<]`).test(body)) missing.push(`${name}.${n} (static)`);
             }
         }
         if (missing.length) throw new Error('not declared: ' + missing.join(', '));
@@ -84,7 +88,7 @@ test('the default export lists every function', () => {
     const { text } = declared('ison-parser.d.ts');
     const block = text.slice(text.indexOf('declare const ISON'), text.indexOf('export default ISON'));
     const runtime = require('../src/ison-parser.js');
-    const missing = Object.keys(runtime).filter(k => !new RegExp(`\\b${k}\\b`).test(block));
+    const missing = Object.keys(runtime).filter(k => !new RegExp(`\\b${escapeRegExp(k)}\\b`).test(block));
     if (missing.length) throw new Error('missing from the default export: ' + missing.join(', '));
 });
 
