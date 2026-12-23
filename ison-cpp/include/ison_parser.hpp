@@ -1729,6 +1729,37 @@ private:
 // JSON Output
 // =============================================================================
 
+namespace detail {
+// JSON string body: the two reserved characters and every control character
+// below U+0020. Everything else, including UTF-8 bytes, passes through.
+inline std::string json_escape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    static const char hex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 0xF];
+                } else {
+                    out += static_cast<char>(c);
+                }
+        }
+    }
+    return out;
+}
+}  // namespace detail
+
 inline std::string Document::to_json(int indent) const {
     std::string ind(static_cast<size_t>(indent), ' ');
     std::ostringstream oss;
@@ -1736,7 +1767,7 @@ inline std::string Document::to_json(int indent) const {
     oss << "{\n";
     for (size_t bi = 0; bi < blocks.size(); ++bi) {
         const Block& block = blocks[bi];
-        oss << ind << "\"" << block.name << "\": [\n";
+        oss << ind << "\"" << detail::json_escape(block.name) << "\": [\n";
 
         for (size_t ri = 0; ri < block.rows.size(); ++ri) {
             const Row& row = block.rows[ri];
@@ -1744,7 +1775,7 @@ inline std::string Document::to_json(int indent) const {
 
             size_t fi = 0;
             for (Row::const_iterator it = row.begin(); it != row.end(); ++it, ++fi) {
-                oss << ind << ind << ind << "\"" << it->first << "\": ";
+                oss << ind << ind << ind << "\"" << detail::json_escape(it->first) << "\": ";
 
                 const Value& v = it->second;
                 switch (v.type()) {
@@ -1753,10 +1784,10 @@ inline std::string Document::to_json(int indent) const {
                     case ValueType::Int: oss << v.as_int(); break;
                     case ValueType::BigInt: oss << v.as_big_int(); break;
                     case ValueType::Float: oss << detail::format_double(v.as_float()); break;
-                    case ValueType::String: oss << "\"" << v.as_string() << "\""; break;
+                    case ValueType::String: oss << "\"" << detail::json_escape(v.as_string()) << "\""; break;
                     case ValueType::Reference: {
                         std::shared_ptr<Reference> r = v.as_reference_ptr();
-                        oss << "\"" << (r ? r->to_ison() : "null") << "\"";
+                        oss << "\"" << (r ? detail::json_escape(r->to_ison()) : "null") << "\"";
                         break;
                     }
                 }

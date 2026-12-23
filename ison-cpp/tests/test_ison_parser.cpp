@@ -771,6 +771,25 @@ id name active
     ASSERT(json.find("true") != std::string::npos);
 }
 
+TEST(to_json_escapes_strings_and_names) {
+    // Quote, backslash, newline, tab and a raw control character in a value.
+    Document doc = parse("table.t\nid s\n1 \"a\\\"b\"\n2 \"c\\\\d\"\n3 \"e\\nf\\tg\"\n");
+    Value ctl(std::string("x\x01y"));
+    doc.blocks[0].rows.push_back(Row());
+    doc.blocks[0].rows.back()["id"] = Value(static_cast<int64_t>(4));
+    doc.blocks[0].rows.back()["s"] = ctl;
+    doc.blocks[0].name = "we\"ird";
+
+    std::string json = doc.to_json();
+    ASSERT(json.find("\"we\\\"ird\": [") != std::string::npos);
+    ASSERT(json.find("\"s\": \"a\\\"b\"") != std::string::npos);
+    ASSERT(json.find("\"s\": \"c\\\\d\"") != std::string::npos);
+    ASSERT(json.find("\"s\": \"e\\nf\\tg\"") != std::string::npos);
+    ASSERT(json.find("\"s\": \"x\\u0001y\"") != std::string::npos);
+    // No raw newline or control character may survive inside a string.
+    ASSERT(json.find('\x01') == std::string::npos);
+}
+
 // =============================================================================
 // Reference Class Tests
 // =============================================================================
@@ -1718,6 +1737,7 @@ int main() {
 
     // JSON
     RUN_TEST(to_json);
+    RUN_TEST(to_json_escapes_strings_and_names);
 
     // Reference class
     RUN_TEST(reference_to_ison);
