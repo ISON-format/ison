@@ -215,3 +215,24 @@ func TestNumberLookalikeQuotingBothSerializers(t *testing.T) {
 		assert.Equal(t, s, quoteISONLIfNeeded(s))
 	}
 }
+
+// --- float type hint --------------------------------------------------------
+
+func TestFloatHintDoesNotWidenTheNumberGrammar(t *testing.T) {
+	// A `:float` hint may not make a token a float that the plain reader
+	// leaves a string. Every other port reads these as strings.
+	for _, tok := range []string{"1e5", "1E5", "+1.5", ".5", "5.", "nan", "inf", "Infinity", "0x1p-2", "1_0"} {
+		doc, err := Parse("table.t\nid x:float\n1 " + tok + "\n")
+		require.NoError(t, err, tok)
+		b, _ := doc.Get("t")
+		v := b.Rows[0]["x"]
+		assert.Equal(t, TypeString, v.Type, "token %q under :float", tok)
+	}
+
+	// Integers and plain decimals still become floats under the hint.
+	doc, err := Parse("table.t\nid x:float\n1 5\n2 -2.50\n")
+	require.NoError(t, err)
+	b, _ := doc.Get("t")
+	assert.Equal(t, TypeFloat, b.Rows[0]["x"].Type)
+	assert.Equal(t, TypeFloat, b.Rows[1]["x"].Type)
+}

@@ -754,8 +754,13 @@ func parseValue(token string, typeHint string) Value {
 			return BigInt(token)
 		}
 	case "float":
-		if v, err := strconv.ParseFloat(token, 64); err == nil {
-			return Float(v)
+		// Only the plain grammar (-?digits or -?digits.digits). ParseFloat alone
+		// would also take an exponent, a sign, nan/inf and hex floats, which no
+		// other reader turns into a number.
+		if integerPattern.MatchString(token) || floatPattern.MatchString(token) {
+			if v, err := strconv.ParseFloat(token, 64); err == nil {
+				return Float(v)
+			}
 		}
 	case "bool":
 		if token == "true" || token == "1" {
