@@ -47,6 +47,7 @@ implementation, with LF line endings and UTF-8 encoding.
 | `summary_lookalike` | Values starting with `---` are quoted in ISON so no reader takes them for the summary separator; ISONL leaves them bare |
 | `number_lookalike` | Strings that look like a number are quoted by one rule, the grammar of Python's `float()`: exponents (`1e5`, `8.95E-14`), a leading `+`, `1.`, `.5`, `nan`/`inf`/`Infinity` in any case, `_` separators (`1_000`). Hex (`0x1F`) and near-misses (`1e`, `1__0`, `+-1`) stay bare |
 | `integer_beyond_safe` | Integers beyond ±(2^53−1), up to int64 (`9007199254740993`, `-9223372036854775808`), and references holding them. ison-ts and ison-js read this corpus with `largeIntegers: "bigint"`; with the default they round, by design |
+| `negative_zero` | An integer token `-0` / `-00` is the integer `0`; the float `-0.0` keeps its sign |
 
 ## Regenerating
 
@@ -176,6 +177,11 @@ passes byte-for-byte everywhere.
     `1_000` and `0x1F`. All now follow ison-py, which means Python's `float()`
     grammar. A bare lookalike always read back as a string, so this is a byte
     difference, not a type change. See `number_lookalike`.
+
+15. **An integer `-0` was written as the float `-0.0` (ison-ts, ison-js).**
+    `parseInt("-0")` is JavaScript's negative zero, which the writer spells
+    `-0.0`; ison-py reads the integer `0`. The reader now never produces a
+    negative zero from an integer token. See `negative_zero`.
 
 ## Known divergences not yet fixed
 

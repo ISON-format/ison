@@ -79,6 +79,27 @@ describe("largeIntegers: 'error'", () => {
   });
 });
 
+describe("negative zero", () => {
+  it("an integer -0 token is the integer 0, written 0", () => {
+    const d = loads(doc1("-0", "-00"));
+    expect(Object.is(d.blocks[0].rows[0].id, 0)).toBe(true);
+    expect(Object.is(d.blocks[0].rows[0].n, 0)).toBe(true);
+    expect(dumpsCanonical(d)).toBe("nodes.p\nid n\n0 0");
+  });
+
+  it("the float -0.0 keeps its sign", () => {
+    const d = loads(doc1("1", "-0.0"));
+    expect(dumpsCanonical(d)).toBe("nodes.p\nid n\n1 -0.0");
+  });
+
+  it("is the same in every largeIntegers mode and in ISONL", () => {
+    for (const mode of ["round", "error", "bigint"] as const) {
+      expect(dumpsCanonical(loads(doc1("-0", "1"), { largeIntegers: mode }))).toBe("nodes.p\nid n\n0 1");
+    }
+    expect(dumpsIsonl(loadsIsonl("table.t|id|-0"))).toBe("table.t|id|0");
+  });
+});
+
 describe("largeIntegers: invalid", () => {
   it("is refused, not silently treated as 'round'", () => {
     expect(() => loads(doc1("1", "2"), { largeIntegers: "exact" as any })).toThrow(/largeIntegers/);

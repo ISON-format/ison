@@ -20,3 +20,4 @@ unicode_fields
 unicode_whitespace
 number_lookalike
 integer_beyond_safe
+negative_zero

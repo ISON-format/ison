@@ -102,6 +102,24 @@ test('error: applies to ISONL', () => {
     );
 });
 
+test('negative zero: an integer -0 token is the integer 0, written 0', () => {
+    const d = ISON.loads(doc1('-0', '-00'));
+    assert(Object.is(d.blocks[0].rows[0].id, 0), 'id should be +0');
+    assert(Object.is(d.blocks[0].rows[0].n, 0), 'n should be +0');
+    assertEqual(ISON.dumpsCanonical(d), 'nodes.p\nid n\n0 0');
+});
+
+test('negative zero: the float -0.0 keeps its sign', () => {
+    assertEqual(ISON.dumpsCanonical(ISON.loads(doc1('1', '-0.0'))), 'nodes.p\nid n\n1 -0.0');
+});
+
+test('negative zero: same in every largeIntegers mode and in ISONL', () => {
+    for (const mode of ['round', 'error', 'bigint']) {
+        assertEqual(ISON.dumpsCanonical(ISON.loads(doc1('-0', '1'), { largeIntegers: mode })), 'nodes.p\nid n\n0 1');
+    }
+    assertEqual(ISON.dumpsISONL(ISON.loadsISONL('table.t|id|-0')), 'table.t|id|0');
+});
+
 test('an unknown mode is refused, not silently treated as round', () => {
     assertThrows(() => ISON.loads(doc1('1', '2'), { largeIntegers: 'exact' }), Error, 'largeIntegers');
 });

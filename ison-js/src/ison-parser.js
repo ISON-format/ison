@@ -686,7 +686,10 @@
                 0
             );
         }
-        return parseInt(token, 10);
+        // An integer has no negative zero: '-0' is the integer 0, as in ison-py.
+        // parseInt gives -0, which would then be written as the float '-0.0'.
+        const n = parseInt(token, 10);
+        return n === 0 ? 0 : n;
     }
 
     class TypeInferrer {
