@@ -18,3 +18,5 @@ summary_lookalike
 types
 unicode_fields
 unicode_whitespace
+number_lookalike
+integer_beyond_safe

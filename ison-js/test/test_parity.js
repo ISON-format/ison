@@ -32,6 +32,11 @@ function check(label, expected, actual) {
     console.log(`  Got     : ${JSON.stringify(actual)}`);
 }
 
+// The corpus is read exactly: the .expected files come from ison-py, whose
+// integers are unbounded, so a Number-rounded read would differ on
+// integer_beyond_safe.
+const exact = (text) => ISON.loads(text, { largeIntegers: 'bigint' });
+
 console.log('Cross-language parity corpus\n');
 
 if (!fs.existsSync(CORPUS)) {
@@ -53,7 +58,7 @@ if (cases.length === 0) {
 for (const name of cases) {
     let doc;
     try {
-        doc = ISON.loads(read(name, 'ison'));
+        doc = exact(read(name, 'ison'));
     } catch (e) {
         failed++;
         console.log(`[FAIL] ${name}: parse threw ${e.message}`);
@@ -72,11 +77,11 @@ for (const name of cases) {
     // Canonicalizing already-canonical output must be a no-op, which is what
     // makes canonical form usable for content addressing.
     const once = ISON.dumpsCanonical(doc);
-    check(`${name}.canonical_idempotent`, once, ISON.dumpsCanonical(ISON.loads(once)));
+    check(`${name}.canonical_idempotent`, once, ISON.dumpsCanonical(exact(once)));
 
     // Every corpus document survives an ISON -> parse -> ISON round trip.
     const dumped = ISON.dumps(doc);
-    check(`${name}.dumps_roundtrip`, dumped, ISON.dumps(ISON.loads(dumped)));
+    check(`${name}.dumps_roundtrip`, dumped, ISON.dumps(exact(dumped)));
 }
 
 console.log(`\n${'='.repeat(50)}`);

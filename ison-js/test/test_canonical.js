@@ -326,6 +326,48 @@ test('test_canonical_utf16_divergence', () => {
 });
 
 // =============================================================================
+// Number-lookalike strings: same quoting rule as ison-py (Python float())
+// =============================================================================
+
+const NUMBER_QUOTED = [
+    '8.95E-14', '1e5', '1E5', '1e-7', '-1.5e+3', '+1', '1.', '.5', '-0',
+    'nan', 'NaN', 'inf', '-inf', '+Infinity', 'Infinity', 'infinity',
+    '1_000', '1_0.0_1e1_0', '007', '1.0', '123',
+    '\u0663\u0664', // Arabic-Indic digits: float() accepts them
+];
+const NUMBER_BARE = ['0x1F', '+-1', '1e', 'e5', '1__0', '_1', '1_', 'infinit', '1.2.3', 'plain'];
+
+const NUMBER_WRITERS = [
+    ['dumps', (d) => ISON.dumps(d), ISON.loads],
+    ['dumpsCanonical', ISON.dumpsCanonical, ISON.loads],
+    ['dumpsISONL', ISON.dumpsISONL, ISON.loadsISONL],
+    ['dumpsCanonicalISONL', ISON.dumpsCanonicalISONL, ISON.loadsISONL],
+];
+
+function numberDoc(s) {
+    const doc = new Document();
+    doc.blocks.push(new Block('table', 't', ['id', 's'], [{ id: 1, s }]));
+    return doc;
+}
+
+for (const [writerName, write, read] of NUMBER_WRITERS) {
+    for (const s of NUMBER_QUOTED) {
+        test(`${writerName}: ${JSON.stringify(s)} is quoted and round-trips`, () => {
+            const out = write(numberDoc(s));
+            assertIncludes(out, `"${s}"`, 'lookalike must be quoted');
+            assertEqual(read(out).blocks[0].rows[0].s, s, 'round trip');
+        });
+    }
+    for (const s of NUMBER_BARE) {
+        test(`${writerName}: ${JSON.stringify(s)} stays bare and round-trips`, () => {
+            const out = write(numberDoc(s));
+            assert(!out.includes(`"${s}"`), 'must not be quoted');
+            assertEqual(read(out).blocks[0].rows[0].s, s, 'round trip');
+        });
+    }
+}
+
+// =============================================================================
 // Summary
 // =============================================================================
 

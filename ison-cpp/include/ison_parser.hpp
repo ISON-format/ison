@@ -386,6 +386,63 @@ inline bool looks_like_summary_separator(const std::string& s) {
     return s.compare(0, 3, "---") == 0;
 }
 
+// Consumes digit ('_'? digit)* at i; false if there is no digit there.
+inline bool skip_number_digits(const std::string& s, size_t& i) {
+    if (i >= s.size() || !std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+    ++i;
+    while (i < s.size()) {
+        if (std::isdigit(static_cast<unsigned char>(s[i]))) {
+            ++i;
+        } else if (s[i] == '_' && i + 1 < s.size() &&
+                   std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+            i += 2;
+        } else {
+            break;
+        }
+    }
+    return true;
+}
+
+// Whether a bare string would be taken for a number by some reader, and so
+// must be quoted. This is the grammar of Python's float(), which is what the
+// reference implementation (ison-py) quotes on, so every writer emits the same
+// bytes:
+//
+//   [sign] digits ["." [digits]] [exponent]   or   [sign] "." digits [exponent]
+//   [sign] "nan" | "inf" | "infinity"         (any case)
+//
+// where digits may hold single '_' separators between digits, and exponent is
+// 'e'/'E', an optional sign and digits. It includes forms no ISON reader turns
+// into a number ("1e5", "+1", "1.", "nan", "1_000"); hex ("0x1F") is not part
+// of it. Known gap: Python also accepts non-ASCII decimal digits, which this
+// does not (the header is dependency-free and C++11 has no Unicode digit class).
+inline bool looks_like_number(const std::string& s) {
+    size_t i = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+
+    std::string rest;
+    for (size_t k = i; k < s.size(); ++k) {
+        rest += static_cast<char>(std::tolower(static_cast<unsigned char>(s[k])));
+    }
+    if (rest == "nan" || rest == "inf" || rest == "infinity") return true;
+
+    bool int_part = skip_number_digits(s, i);
+    if (i < s.size() && s[i] == '.') {
+        ++i;
+        bool frac_part = skip_number_digits(s, i);
+        if (!int_part && !frac_part) return false;
+    } else if (!int_part) {
+        return false;
+    }
+
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+        if (!skip_number_digits(s, i)) return false;
+    }
+    return i == s.size();
+}
+
 inline bool name_char_forbidden(uint32_t cp) {
     return is_ison_whitespace(cp);
 }
@@ -1488,15 +1545,7 @@ private:
     }
 
     static bool looks_like_number(const std::string& s) {
-        if (s.empty()) return false;
-        size_t start = (s[0] == '-') ? 1 : 0;
-        if (start == s.size()) return false;
-        for (size_t i = start; i < s.size(); ++i) {
-            if (s[i] != '.' && !std::isdigit(static_cast<unsigned char>(s[i]))) {
-                return false;
-            }
-        }
-        return true;
+        return detail::looks_like_number(s);
     }
 };
 
@@ -2025,15 +2074,7 @@ private:
     // Mirrors Serializer::looks_like_number (private there): bare numeric
     // strings must be quoted or they would be re-parsed as numbers
     static bool looks_like_number(const std::string& s) {
-        if (s.empty()) return false;
-        size_t start = (s[0] == '-') ? 1 : 0;
-        if (start == s.size()) return false;
-        for (size_t i = start; i < s.size(); ++i) {
-            if (s[i] != '.' && !std::isdigit(static_cast<unsigned char>(s[i]))) {
-                return false;
-            }
-        }
-        return true;
+        return detail::looks_like_number(s);
     }
 };
 

@@ -45,6 +45,8 @@ implementation, with LF line endings and UTF-8 encoding.
 | `unicode_whitespace` | Values holding whitespace other than space and tab (U+00A0, U+3000, U+2028, `\x0b`, U+0085, `\x0c`, `\x1c`, U+FEFF) are quoted, as the first, last and only cell |
 | `reference_whitespace` | Whitespace other than space and tab *inside* a reference part stays legal and round-trips (`:a\u00a0b`, `:p\u3000q:x`); at a part's edge it is refused, see `built/reference_*` |
 | `summary_lookalike` | Values starting with `---` are quoted in ISON so no reader takes them for the summary separator; ISONL leaves them bare |
+| `number_lookalike` | Strings that look like a number are quoted by one rule, the grammar of Python's `float()`: exponents (`1e5`, `8.95E-14`), a leading `+`, `1.`, `.5`, `nan`/`inf`/`Infinity` in any case, `_` separators (`1_000`). Hex (`0x1F`) and near-misses (`1e`, `1__0`, `+-1`) stay bare |
+| `integer_beyond_safe` | Integers beyond ±(2^53−1), up to int64 (`9007199254740993`, `-9223372036854775808`), and references holding them. ison-ts and ison-js read this corpus with `largeIntegers: "bigint"`; with the default they round, by design |
 
 ## Regenerating
 
@@ -164,3 +166,34 @@ passes byte-for-byte everywhere.
     be parsed when it is not last on its line, which is why its `built/` cases
     are given as `.build.ison` rather than JSON. See `reference_whitespace` and
     `built/reference_*`.
+
+14. **Strings that look like numbers were quoted by three different rules
+    (ison-ts, ison-js, ison-rust, ison-cs, ison-cpp).** Each writer decided
+    "looks like a number" privately: ison-ts matched only `-?digits[.digits]`,
+    ison-js asked `parseFloat` and `isFinite`, ison-rust and ison-cs used their
+    float parsers (no `_` separators), ison-cpp matched digits and dots only.
+    The same graph was not byte-identical across ports for `1e5`, `+1`, `nan`,
+    `1_000` and `0x1F`. All now follow ison-py, which means Python's `float()`
+    grammar. A bare lookalike always read back as a string, so this is a byte
+    difference, not a type change. See `number_lookalike`.
+
+## Known divergences not yet fixed
+
+These are real, found while adding `integer_beyond_safe`, and deliberately kept
+out of the corpus so it stays green. Each needs its own change.
+
+- **Integers beyond int64 (ison-go, ison-cs, ison-rust).** `1234567890123456789012345`
+  is an exact integer in ison-py. ison-go and ison-cs read it as a *string* (and
+  so write it quoted); ison-rust reads it as a *float* and writes
+  `1234567890123456800000000.0`. The corpus stops at int64 for that reason. The
+  25-digit value is covered in the ison-ts and ison-js tests.
+- **Unknown block kinds (ison-go).** `nodes.p` parses to no block at all; only
+  `table`, `object` and the other kinds Go knows are kept. Other ports keep any
+  `kind.name`.
+- **A float written with an exponent reads back as a string (all).** `1e+20`
+  and `8.95e-14`, which Python and JavaScript write for large and small floats,
+  are not read as numbers by any port, and Python and JavaScript spell the same
+  float differently. Needs a decision: never write an exponent, or read one.
+- **Non-ASCII decimal digits (ison-rust, ison-cpp, and astral digits in ison-cs).**
+  Python's `float()` accepts them, so ison-py quotes `"\u0663\u0664"`; those ports
+  do not. ison-ts and ison-js match.

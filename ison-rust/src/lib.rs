@@ -804,6 +804,41 @@ fn looks_like_summary_separator(s: &str) -> bool {
     s.starts_with("---")
 }
 
+/// Whether a bare string would be taken for a number by some reader, and so
+/// must be quoted. This follows the grammar of Python's `float()`, which is
+/// what the reference implementation (ison-py) quotes on, so every writer
+/// emits the same bytes: an optional sign, digits with an optional `.` and
+/// exponent, or `nan` / `inf` / `infinity` in any case, where digits may hold
+/// single `_` separators between digits (`1_000`).
+///
+/// Rust's own `f64` parser accepts everything in that grammar except the
+/// `_` separators, so it does the work once they are checked and removed. One
+/// known gap: Python also accepts non-ASCII decimal digits (`"\u{663}"`),
+/// which this does not, as the standard library has no digit category.
+fn looks_like_number(s: &str) -> bool {
+    if s.parse::<f64>().is_ok() {
+        return true;
+    }
+    if !s.contains('_') {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut stripped = String::with_capacity(s.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            let between_digits = i > 0
+                && bytes[i - 1].is_ascii_digit()
+                && bytes.get(i + 1).map_or(false, |n| n.is_ascii_digit());
+            if !between_digits {
+                return false;
+            }
+        } else {
+            stripped.push(b as char);
+        }
+    }
+    stripped.parse::<f64>().is_ok()
+}
+
 /// Whether some ISON reader treats `c` as whitespace.
 ///
 /// Every reader trims each line before reading it, with its language's own
@@ -957,7 +992,7 @@ impl Serializer {
             || s == "~"
             || s.starts_with('#')
             || s.starts_with(':')
-            || s.parse::<f64>().is_ok();
+            || looks_like_number(s);
 
         if !needs_quotes {
             return s.to_string();
@@ -1245,7 +1280,7 @@ impl CanonicalSerializer {
             || s == "~"
             || s.starts_with('#')
             || s.starts_with(':')
-            || s.parse::<f64>().is_ok();
+            || looks_like_number(s);
 
         if !needs_quotes {
             return s.to_string();
@@ -1280,7 +1315,7 @@ impl CanonicalSerializer {
             || s == "~"
             || s.starts_with('#')
             || s.starts_with(':')
-            || s.parse::<f64>().is_ok();
+            || looks_like_number(s);
 
         if !needs_quotes {
             return s.to_string();
@@ -1442,7 +1477,7 @@ fn isonl_quote_if_needed(s: &str) -> String {
         || s == "~"
         || s.starts_with('#')
         || s.starts_with(':')
-        || s.parse::<f64>().is_ok();
+        || looks_like_number(s);
 
     if !needs_quote {
         return s.to_string();
@@ -3770,5 +3805,27 @@ id name email
                 "users_order_1: fields should be 'id email name'");
         assert!(canonical.contains("table.users_order_2\nid email name"),
                 "users_order_2: fields should also be 'id email name' (field order is canonical, not input order)");
+    }
+
+    #[test]
+    fn test_number_lookalikes_follow_python_float_grammar() {
+        // Quoted by ison-py, so by every writer.
+        for s in [
+            "8.95E-14", "1e5", "1E5", "1e-7", "-1.5e+3", "+1", "1.", ".5", "-0",
+            "nan", "NaN", "inf", "-inf", "+Infinity", "Infinity", "infinity",
+            "1_000", "1_0.0_1e1_0", "007", "1.0", "123",
+        ] {
+            assert!(looks_like_number(s), "{s:?} should be quoted");
+            let doc = parse(&format!("table.t\nid s\n1 \"{s}\"")).unwrap();
+            let out = dumps(&doc, false).unwrap();
+            assert!(out.ends_with(&format!("1 \"{s}\"")), "{s:?} written as {out:?}");
+        }
+        // Not numbers to float(): bare.
+        for s in ["0x1F", "+-1", "1e", "e5", "1__0", "_1", "1_", "1_.5", "1e_5", "infinit", "1.2.3", "plain"] {
+            assert!(!looks_like_number(s), "{s:?} should stay bare");
+            let doc = parse(&format!("table.t\nid s\n1 \"{s}\"")).unwrap();
+            let out = dumps(&doc, false).unwrap();
+            assert!(out.ends_with(&format!("1 {s}")), "{s:?} written as {out:?}");
+        }
     }
 }

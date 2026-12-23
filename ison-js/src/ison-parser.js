@@ -205,7 +205,17 @@
         }
 
         toJSON(indent = 2) {
-            return JSON.stringify(this.toDict(), null, indent);
+            return JSON.stringify(this.toDict(), (_key, value) => {
+                if (typeof value === 'bigint') {
+                    // JSON has no BigInt, and a Number would round it: refuse
+                    // rather than write different data.
+                    throw new ISONError(
+                        `cannot write the BigInt ${value} to JSON without losing it: ` +
+                        `convert it first (toString() keeps every digit), or use toDict()`
+                    );
+                }
+                return value;
+            }, indent);
         }
     }
 
@@ -263,6 +273,32 @@
     // exactly '---'. A value is quoted if any reader would misread it.
     function looksLikeSummarySeparator(s) {
         return s.startsWith('---');
+    }
+
+    // Whether a bare string would be taken for a number by some reader, and
+    // so must be quoted. This is the grammar of Python's float(), which is
+    // what the reference implementation (ison-py) quotes on; every writer
+    // follows it so that all of them emit the same bytes:
+    //
+    //   [sign] digits ["." [digits]] [exponent]   or   [sign] "." digits [exponent]
+    //   [sign] "nan" | "inf" | "infinity"         (any case)
+    //
+    // where digits may hold single "_" separators between digits and any
+    // Unicode decimal digit (Nd), and exponent is "e"/"E", an optional sign
+    // and digits. That includes forms no ISON reader turns into a number
+    // ("1e5", "+1", "1.", "nan", "1_000"): quoting them keeps the bytes
+    // identical, and means a reader that later accepts such a literal cannot
+    // turn a string into a number. Hex ("0x1F") is not part of the grammar and
+    // stays bare.
+    const NUMBER_DIGITS = '\\p{Nd}(?:_?\\p{Nd})*';
+    const NUMBER_LOOKALIKE = new RegExp(
+        `^[+-]?(?:(?:${NUMBER_DIGITS})?\\.${NUMBER_DIGITS}|${NUMBER_DIGITS}\\.?)(?:[eE][+-]?${NUMBER_DIGITS})?$` +
+        '|^[+-]?(?:nan|inf|infinity)$',
+        'iu'
+    );
+
+    function looksLikeNumber(s) {
+        return NUMBER_LOOKALIKE.test(s);
     }
 
     // =============================================================================
@@ -603,12 +639,62 @@
     // Type Inference
     // =============================================================================
 
+    // What a reader does with an integer token outside +/-(2^53-1), which a
+    // JavaScript Number cannot hold exactly:
+    //   'round'  (default) read it as a Number, rounding to the nearest double.
+    //            This is the 1.x behaviour, and it is silent: 9007199254740993
+    //            and 9007199254740992 become the same value.
+    //   'error'  throw an ISONSyntaxError naming the token and its line.
+    //   'bigint' return an exact BigInt. Integers inside the safe range are
+    //            still plain Numbers, so only the values that need it change type.
+    // Floats, quoted strings and references are not affected in any mode. No
+    // int64 limit is applied: the parser's job is to not lose digits.
+    const LARGE_INTEGER_MODES = ['round', 'error', 'bigint'];
+    const MAX_SAFE_DIGITS = String(Number.MAX_SAFE_INTEGER);
+
+    function resolveLargeIntegers(options) {
+        const mode = options && options.largeIntegers !== undefined ? options.largeIntegers : 'round';
+        if (!LARGE_INTEGER_MODES.includes(mode)) {
+            throw new ISONError(
+                `invalid largeIntegers option ${JSON.stringify(mode)}; ` +
+                `expected one of ${LARGE_INTEGER_MODES.map(m => `'${m}'`).join(', ')}`
+            );
+        }
+        return mode;
+    }
+
+    function isBeyondSafeInteger(token) {
+        const digits = token.startsWith('-') ? token.substring(1) : token;
+        const trimmed = digits.replace(/^0+(?=[0-9])/, '');
+        if (trimmed.length !== MAX_SAFE_DIGITS.length) {
+            return trimmed.length > MAX_SAFE_DIGITS.length;
+        }
+        return trimmed > MAX_SAFE_DIGITS;
+    }
+
+    // Read an integer token (matching INTEGER_PATTERN) according to the mode.
+    function parseIntegerToken(token, mode, line) {
+        if (mode !== 'round' && isBeyondSafeInteger(token)) {
+            if (mode === 'bigint') {
+                return BigInt(token);
+            }
+            throw new ISONSyntaxError(
+                `integer ${token} is outside \u00b1(2^53-1) and cannot be held exactly by a ` +
+                `JavaScript Number; quote it as a string, or read with ` +
+                `{ largeIntegers: 'bigint' }`,
+                line,
+                0
+            );
+        }
+        return parseInt(token, 10);
+    }
+
     class TypeInferrer {
         static INTEGER_PATTERN = /^-?[0-9]+$/;
         static FLOAT_PATTERN = /^-?[0-9]+\.[0-9]+$/;
         static REFERENCE_PATTERN = /^:(.+)$/;
 
-        static infer(token, wasQuoted = false) {
+        static infer(token, wasQuoted = false, largeIntegers = 'round', line = 0) {
             // Quoted strings are always strings
             if (wasQuoted) {
                 return token;
@@ -630,7 +716,7 @@
 
             // Integer
             if (TypeInferrer.INTEGER_PATTERN.test(token)) {
-                return parseInt(token, 10);
+                return parseIntegerToken(token, largeIntegers, line);
             }
 
             // Float
@@ -659,7 +745,8 @@
     // =============================================================================
 
     class Parser {
-        constructor(text) {
+        constructor(text, options = {}) {
+            this.largeIntegers = resolveLargeIntegers(options);
             this.text = text;
             this.lines = text.split('\n');
             this.lineNum = 0;
@@ -810,7 +897,7 @@
 
             let values = [];
             for (let i = 0; i < rawTokens.length; i++) {
-                const typedValue = TypeInferrer.infer(rawTokens[i], tokenInfo[i]);
+                const typedValue = TypeInferrer.infer(rawTokens[i], tokenInfo[i], this.largeIntegers, this.lineNum + 1);
                 values.push(typedValue);
             }
 
@@ -1025,6 +1112,10 @@
                 return formatNumber(value, isFloat);
             }
 
+            if (typeof value === 'bigint') {
+                return value.toString();
+            }
+
             if (typeof value === 'string') {
                 return Serializer._quoteIfNeeded(value);
             }
@@ -1082,7 +1173,7 @@
         }
 
         static _looksLikeNumber(s) {
-            return !isNaN(parseFloat(s)) && isFinite(s);
+            return looksLikeNumber(s);
         }
 
         // Mirrors Parser._looksLikeHeader: a lone token of this shape at the
@@ -1338,8 +1429,8 @@
      * @returns {Document} Document object containing parsed blocks
      * @throws {ISONSyntaxError} If parsing fails
      */
-    function loads(text) {
-        const parser = new Parser(text);
+    function loads(text, options = {}) {
+        const parser = new Parser(text, options);
         return parser.parse();
     }
 
@@ -1637,7 +1728,8 @@
             '|': '|',
         };
 
-        constructor() {
+        constructor(options = {}) {
+            this.largeIntegers = resolveLargeIntegers(options);
             this.lineNum = 0;
         }
 
@@ -1697,7 +1789,7 @@
             // Infer types for values
             let typedValues = [];
             for (let i = 0; i < rawValues.length; i++) {
-                typedValues.push(TypeInferrer.infer(rawValues[i], tokenInfo[i]));
+                typedValues.push(TypeInferrer.infer(rawValues[i], tokenInfo[i], this.largeIntegers, lineNum));
             }
 
             const keep = Parser._stripInlineComment(rawValues, tokenInfo);
@@ -1932,6 +2024,10 @@
                 return formatNumber(value, isFloat);
             }
 
+            if (typeof value === 'bigint') {
+                return value.toString();
+            }
+
             if (typeof value === 'string') {
                 return ISONLSerializer._quoteIfNeeded(value);
             }
@@ -1960,7 +2056,7 @@
                 s === 'null' ||
                 s === '~' ||
                 s.startsWith(':') ||
-                (!isNaN(parseFloat(s)) && isFinite(s))
+                looksLikeNumber(s)
             );
 
             if (needsQuote) {
@@ -2079,8 +2175,8 @@
      * @param {string} text - ISONL formatted string
      * @returns {Document} Document object containing parsed blocks
      */
-    function loadsISONL(text) {
-        const parser = new ISONLParser();
+    function loadsISONL(text, options = {}) {
+        const parser = new ISONLParser(options);
         return parser.parseToDocument(text);
     }
 
