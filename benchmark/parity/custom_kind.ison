@@ -1,0 +1,12 @@
+nodes.p
+id name
+1 Alice
+2 Bob
+
+edges.e
+src dst
+1 2
+
+config.settings
+key value
+debug true

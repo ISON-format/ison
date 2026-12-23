@@ -22,6 +22,11 @@ table.t|id s|28 "true"
 table.t|id s|29 "null"
 table.t|id s|3 "1E5"
 table.t|id s|30 plain
+table.t|id s|31 "٣٤"
+table.t|id s|32 "𝟏𝟐"
+table.t|id s|33 1٫5
+table.t|id s|34 ²
+table.t|id s|35 ½
 table.t|id s|4 "1e-7"
 table.t|id s|5 "-1.5e+3"
 table.t|id s|6 "+1"

@@ -1,0 +1,4 @@
+config.settings|key value|debug true
+edges.e|dst src|2 1
+nodes.p|id name|1 Alice
+nodes.p|id name|2 Bob

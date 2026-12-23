@@ -45,9 +45,14 @@ implementation, with LF line endings and UTF-8 encoding.
 | `unicode_whitespace` | Values holding whitespace other than space and tab (U+00A0, U+3000, U+2028, `\x0b`, U+0085, `\x0c`, `\x1c`, U+FEFF) are quoted, as the first, last and only cell |
 | `reference_whitespace` | Whitespace other than space and tab *inside* a reference part stays legal and round-trips (`:a\u00a0b`, `:p\u3000q:x`); at a part's edge it is refused, see `built/reference_*` |
 | `summary_lookalike` | Values starting with `---` are quoted in ISON so no reader takes them for the summary separator; ISONL leaves them bare |
-| `number_lookalike` | Strings that look like a number are quoted by one rule, the grammar of Python's `float()`: exponents (`1e5`, `8.95E-14`), a leading `+`, `1.`, `.5`, `nan`/`inf`/`Infinity` in any case, `_` separators (`1_000`). Hex (`0x1F`) and near-misses (`1e`, `1__0`, `+-1`) stay bare |
+| `number_lookalike` | Strings that look like a number are quoted by one rule, the grammar of Python's `float()`: exponents (`1e5`, `8.95E-14`), a leading `+`, `1.`, `.5`, `nan`/`inf`/`Infinity` in any case, `_` separators (`1_000`), with any Unicode decimal digit (`٣٤`, `𝟏𝟐`). Hex (`0x1F`), near-misses (`1e`, `1__0`, `+-1`) and other numerics (`²`, `½`, `1٫5`) stay bare |
 | `integer_beyond_safe` | Integers beyond ±(2^53−1), up to int64 (`9007199254740993`, `-9223372036854775808`), and references holding them. ison-ts and ison-js read this corpus with `largeIntegers: "bigint"`; with the default they round, by design |
 | `negative_zero` | An integer token `-0` / `-00` is the integer `0`; the float `-0.0` keeps its sign |
+| `integer_beyond_int64` | Integers beyond int64 (25 and 38 digits, `-9223372036854775809`, leading zeros): read exactly, written as normalized digits, and still exact inside a reference |
+| `float_plain_decimal` | Floats are written in plain decimal, never with an exponent: `1e21` -> `1000000000000000000000.0`, `8.95e-14` -> `0.0000000000000895`, the largest and smallest doubles, `-0.0`; and the token `1e21` stays a string |
+| `custom_kind` | Any `kind.name` block header is kept (`nodes.p`, `edges.e`, `config.settings`), not only `table`/`object`/`meta` |
+| `float_syntax` | A bare token is a float only if it is exactly `-?digits.digits`: `.5`, `5.`, `+1.5`, `1.5e3`, `nan`, `inf`, `1_0`, `+5` are strings (written quoted), and `1.5`, `-1.5`, `007`, `0.0` read as numbers |
+| `float_shortest` | Floats where the shortest round-trip digits are easy to get wrong: exact ties between two equally short candidates (`1469697441709070.25` is `...070.2`, round half to even), powers of two where the interval below the value is half as wide, and the smallest and largest doubles |
 
 ## Regenerating
 
@@ -183,23 +188,53 @@ passes byte-for-byte everywhere.
     `-0.0`; ison-py reads the integer `0`. The reader now never produces a
     negative zero from an integer token. See `negative_zero`.
 
-## Known divergences not yet fixed
 
-These are real, found while adding `integer_beyond_safe`, and deliberately kept
-out of the corpus so it stays green. Each needs its own change.
+16. **A float written with an exponent came back as a string (ison-py, ison-js,
+    ison-ts, ison-cs, ison-cpp).** `1e+21` and `8.95e-14`, what Python,
+    JavaScript and C# write for large and small floats, are not read as numbers
+    by any port, so the float changed type; and the ports spelled the same float
+    differently (`1e+21`, `1E+21`, `1000000000000000000000`). Every port now
+    writes plain decimal: the shortest digits that round-trip, expanded, with a
+    fractional digit. Readers are unchanged. ison-cpp also wrote only six
+    significant digits (`3.14159265358979` as `3.14159`). See
+    `float_plain_decimal`.
 
-- **Integers beyond int64 (ison-go, ison-cs, ison-rust).** `1234567890123456789012345`
-  is an exact integer in ison-py. ison-go and ison-cs read it as a *string* (and
-  so write it quoted); ison-rust reads it as a *float* and writes
-  `1234567890123456800000000.0`. The corpus stops at int64 for that reason. The
-  25-digit value is covered in the ison-ts and ison-js tests.
-- **Unknown block kinds (ison-go).** `nodes.p` parses to no block at all; only
-  `table`, `object` and the other kinds Go knows are kept. Other ports keep any
-  `kind.name`.
-- **A float written with an exponent reads back as a string (all).** `1e+20`
-  and `8.95e-14`, which Python and JavaScript write for large and small floats,
-  are not read as numbers by any port, and Python and JavaScript spell the same
-  float differently. Needs a decision: never write an exponent, or read one.
-- **Non-ASCII decimal digits (ison-rust, ison-cpp, and astral digits in ison-cs).**
-  Python's `float()` accepts them, so ison-py quotes `"\u0663\u0664"`; those ports
-  do not. ison-ts and ison-js match.
+17. **Integers beyond int64 were not exact (ison-go, ison-cs, ison-rust,
+    ison-cpp).** ison-py reads any integer exactly. ison-go and ison-cs read a
+    25-digit integer as a string, ison-rust and ison-cpp as a lossy float. Each
+    now has a big-integer value holding the normalized digits. See
+    `integer_beyond_int64`.
+
+18. **Unknown block kinds were dropped (ison-go).** `nodes.p` parsed to no block
+    at all. See `custom_kind`.
+
+19. **Non-ASCII decimal digits were not recognised as numbers (ison-rust,
+    ison-cpp, ison-cs).** Python's `float()` accepts any Unicode `Nd` digit, so
+    ison-py quotes `"٣٤"`; those ports left it bare. See `number_lookalike`.
+
+20. **Reading numbers: three grammars (ison-go, ison-rust, ison-cpp).** ison-py
+    reads exactly `-?digits` as an integer and `-?digits.digits` as a float;
+    everything else (`+1`, `.5`, `5.`, `1e5`, `nan`, `0x10`) is a string. ison-go
+    and ison-rust fed tokens to their float parsers, which also take `1e21`,
+    `+1.5`, `.5`, `inf` and `nan`, so `1e21` came back as a float and then
+    changed bytes; ison-cpp took `.5` and `5.`. All now use the same two
+    patterns. See `float_syntax`.
+
+21. **Shortest float digits differed in rare cases (ison-rust, ison-cpp).**
+    ison-rust's `Display` takes the upper candidate on an exact tie where
+    Python and JavaScript round half to even (`1469697441709070.25`). ison-cpp
+    fell back to 17 digits where the correctly rounded shorter decimal misses
+    the round-trip interval but its upper neighbour is inside it, just below a
+    power of two. Both found only by comparing thousands of random doubles with
+    ison-py. See `float_shortest`.
+
+## Known limits
+
+- **The Unicode digit table is a snapshot.** ison-py, ison-js (`\p{Nd}`) and the
+  tables in ison-rust and ison-cpp follow the Unicode version of the runtime or
+  of the day they were generated. A digit added to `Nd` after that version can
+  be quoted by one port and not another until it is updated. The corpus uses
+  only long-stable digits.
+- **A Number cannot tell an integer from a float.** ison-ts and ison-js write a
+  value built in code (`{ n: 1e21 }`) without a point, like an integer; only a
+  value read from float syntax keeps its `.0`.
