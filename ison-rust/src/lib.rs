@@ -2991,6 +2991,7 @@ id name email
         assert_eq!(VERSION, "1.0.2");
     }
 
+    #[cfg(feature = "serde")]
     #[test]
     fn test_json_to_ison() {
         let json = r#"{
@@ -3009,6 +3010,7 @@ id name email
         assert_eq!(users.len(), 2);
     }
 
+    #[cfg(feature = "serde")]
     #[test]
     fn test_ison_to_json() {
         let ison = r#"table.users
