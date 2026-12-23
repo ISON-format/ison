@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace IsonParser
@@ -154,7 +155,7 @@ namespace IsonParser
         ///   1. quoted        -> string
         ///   2. true / false  -> bool
         ///   3. null          -> null
-        ///   4. integer       -> long
+        ///   4. integer       -> long, or BigInteger outside the long range
         ///   5. float         -> double
         ///   6. leading ':'   -> Reference
         ///   7. otherwise     -> string
@@ -181,8 +182,9 @@ namespace IsonParser
                 {
                     return l;
                 }
-                // Outside Int64 range: keep the literal text rather than lose precision.
-                return token;
+                // Outside Int64 range: an exact integer, never a string or a float.
+                return BigInteger.Parse(token, NumberStyles.AllowLeadingSign,
+                                        CultureInfo.InvariantCulture);
             }
 
             if (IsFloatLiteral(token))

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 
 namespace IsonParser
@@ -400,6 +401,7 @@ namespace IsonParser
                 case Reference r: return r.ToIson();
                 case string s: return QuoteIfNeeded(s);
                 case long l: return l.ToString(CultureInfo.InvariantCulture);
+                case BigInteger big: return big.ToString(CultureInfo.InvariantCulture);
                 case int i: return i.ToString(CultureInfo.InvariantCulture);
                 case double d: return Serializer.FormatDouble(d);
                 case float f: return Serializer.FormatDouble(f);
