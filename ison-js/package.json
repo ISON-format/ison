@@ -29,7 +29,7 @@
     "build:esm": "node scripts/build-esm.js",
     "build:validation": "node scripts/build-validation.js",
     "build:types": "node -e \"const fs=require('fs');for(const f of ['ison-parser','validation'])fs.copyFileSync('src/'+f+'.d.ts','dist/'+f+'.d.ts')\"",
-    "test": "node test/test_ison_parser.js && node test/test_validation.js && node test/test_canonical.js && node test/test_integers.js && node test/test_floats.js && node test/test_parity.js && node test/test_built.js && node test/test_esm.js",
+    "test": "node test/test_ison_parser.js && node test/test_validation.js && node test/test_canonical.js && node test/test_integers.js && node test/test_floats.js && node test/test_types.js && node test/test_parity.js && node test/test_built.js && node test/test_esm.js",
     "prepublishOnly": "npm run build && npm test"
   },
   "repository": {

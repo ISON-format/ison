@@ -52,3 +52,23 @@ describe("row error lines", () => {
     expect(() => loads("t.p\nid n\n1 2\n1 2 3")).toThrow(/Line 4:/);
   });
 });
+
+describe("negative zero", () => {
+  // A JavaScript number has one zero type: -0 is the float -0.0, so it is
+  // written with its sign. An integer token "-0" reads as +0.
+  it("the float -0.0 survives a round trip", () => {
+    const doc = loads("table.t\nid v\n1 -0.0");
+    expect(Object.is(doc.blocks[0].rows[0].v, -0)).toBe(true);
+    expect(dumpsCanonical(doc)).toBe("table.t\nid v\n1 -0.0");
+  });
+
+  it("the integer token -0 reads as 0 and is written as 0", () => {
+    const doc = loads("table.t\nid v\n1 -0");
+    expect(Object.is(doc.blocks[0].rows[0].v, 0)).toBe(true);
+    expect(dumpsCanonical(doc)).toBe("table.t\nid v\n1 0");
+  });
+
+  it("a -0 built in code is the float -0.0", () => {
+    expect(formatNumber(-0)).toBe("-0.0");
+  });
+});

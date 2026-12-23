@@ -71,6 +71,26 @@ test('an exponent token stays a string', () => {
     assertEqual(ISON.loads('table.t\nid v\n1 1e21').blocks[0].rows[0].v, '1e21');
 });
 
+// A JavaScript number has one zero type: -0 is the float -0.0, so it is
+// written with its sign. An integer token "-0" reads as +0.
+test('the float -0.0 survives a round trip', () => {
+    const doc = ISON.loads('table.t\nid v\n1 -0.0');
+    assertEqual(Object.is(doc.blocks[0].rows[0].v, -0), true);
+    assertEqual(ISON.dumpsCanonical(doc), 'table.t\nid v\n1 -0.0');
+});
+
+test('the integer token -0 reads as 0 and is written as 0', () => {
+    const doc = ISON.loads('table.t\nid v\n1 -0');
+    assertEqual(Object.is(doc.blocks[0].rows[0].v, 0), true);
+    assertEqual(ISON.dumpsCanonical(doc), 'table.t\nid v\n1 0');
+});
+
+test('a -0 built in code is the float -0.0', () => {
+    const doc = ISON.loads('table.t\nid v\n1 1');
+    doc.blocks[0].rows[0].v = -0;
+    assertEqual(ISON.dumpsCanonical(doc), 'table.t\nid v\n1 -0.0');
+});
+
 console.log('\n' + '='.repeat(50));
 console.log(`Tests: ${passed + failed} | Passed: ${passed} | Failed: ${failed}`);
 console.log('='.repeat(50));

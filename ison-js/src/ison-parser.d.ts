@@ -50,6 +50,7 @@ export class Reference {
     toJSON(): string;
     isRelationship(): boolean;
     readonly relationshipType: string | null;
+    readonly namespace: string | null;
 }
 
 export class FieldInfo {
