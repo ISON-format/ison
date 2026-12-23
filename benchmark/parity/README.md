@@ -234,7 +234,12 @@ passes byte-for-byte everywhere.
   tables in ison-rust and ison-cpp follow the Unicode version of the runtime or
   of the day they were generated. A digit added to `Nd` after that version can
   be quoted by one port and not another until it is updated. The corpus uses
-  only long-stable digits.
+  only long-stable digits. `check_digit_tables.py` (run by CI) compares the
+  ison-rust and ison-cpp tables with each other and with Python's `unicodedata`,
+  and says so when Python knows digits the tables lack; `--print` regenerates
+  them. ison-go, ison-cs, ison-ts and ison-js read the set from their runtime.
 - **A Number cannot tell an integer from a float.** ison-ts and ison-js write a
   value built in code (`{ n: 1e21 }`) without a point, like an integer; only a
   value read from float syntax keeps its `.0`.
+  The same holds for zero: a `-0` built in code is the float `-0.0` and is
+  written with its sign, while the integer token `-0` reads as `0`.

@@ -82,6 +82,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Check the embedded Unicode digit tables
+        run: python benchmark/parity/check_digit_tables.py
+
       - name: Test ison-py
         working-directory: ison-py
         run: |
@@ -144,6 +147,10 @@ jobs:
       - name: Test ison-rust
         working-directory: ison-rust
         run: cargo test --all-features
+
+      - name: Test ison-rust without default features
+        working-directory: ison-rust
+        run: cargo test --no-default-features
 
       - name: Test isonantic-rust
         working-directory: isonantic-rust
