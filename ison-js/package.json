@@ -1,6 +1,6 @@
 {
   "name": "ison-parser",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "ISON (Interchange Simple Object Notation) - A token-efficient data format for AI/LLM workflows",
   "main": "dist/ison-parser.js",
   "module": "dist/ison-parser.esm.js",
@@ -28,7 +28,7 @@
     "build:cjs": "node -e \"require('fs').copyFileSync('src/ison-parser.js', 'dist/ison-parser.js')\"",
     "build:esm": "node scripts/build-esm.js",
     "build:validation": "node scripts/build-validation.js",
-    "test": "node test/test_ison_parser.js && node test/test_validation.js && node test/test_canonical.js && node test/test_parity.js && node test/test_built.js && node test/test_esm.js",
+    "test": "node test/test_ison_parser.js && node test/test_validation.js && node test/test_canonical.js && node test/test_integers.js && node test/test_parity.js && node test/test_built.js && node test/test_esm.js",
     "prepublishOnly": "npm run build && npm test"
   },
   "repository": {

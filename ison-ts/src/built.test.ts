@@ -12,7 +12,7 @@
 import { describe, it, expect } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { fromDict, dumpsCanonical, dumpsCanonicalIsonl } from "./index";
+import { fromDict, loads, dumpsCanonical, dumpsCanonicalIsonl } from "./index";
 
 const BUILT = path.join(__dirname, "..", "..", "benchmark", "parity", "built");
 
@@ -37,9 +37,25 @@ function cases(): string[] {
  */
 function classify(err: unknown): string {
   const text = String((err as Error)?.message).toLowerCase();
+  if (text.startsWith("reference")) return "INVALID_REFERENCE";
   if (text.includes("field")) return "INVALID_FIELD_NAME";
   if (text.includes("block")) return "INVALID_BLOCK_NAME";
   return `UNCLASSIFIED(${(err as Error)?.name})`;
+}
+
+/**
+ * The Document a case describes: data JSON through fromDict(), or, for a
+ * document that parses but must not be written back, ISON through loads().
+ */
+function build(name: string) {
+  const hasJson = fs.existsSync(path.join(BUILT, `${name}.build.json`));
+  const hasIson = fs.existsSync(path.join(BUILT, `${name}.build.ison`));
+  if (hasJson === hasIson) {
+    throw new Error(`${name} needs exactly one of .build.json and .build.ison`);
+  }
+  return hasIson
+    ? loads(read(`${name}.build.ison`))
+    : fromDict(JSON.parse(read(`${name}.build.json`)));
 }
 
 describe("built/ corpus", () => {
@@ -47,8 +63,6 @@ describe("built/ corpus", () => {
 
   for (const name of names) {
     describe(name, () => {
-      const data = JSON.parse(read(`${name}.build.json`));
-
       for (const [mode, dump] of Object.entries(MODES)) {
         const errFile = path.join(BUILT, `${name}.${mode}.expect-error`);
         const okFile = path.join(BUILT, `${name}.${mode}.expected`);
@@ -65,7 +79,7 @@ describe("built/ corpus", () => {
           it(`${mode} is rejected as ${want}`, () => {
             let raised: unknown = null;
             try {
-              dump(fromDict(data));
+              dump(build(name));
             } catch (e) {
               raised = e;
             }
@@ -74,7 +88,7 @@ describe("built/ corpus", () => {
           });
         } else if (fs.existsSync(okFile)) {
           it(`${mode} matches reference`, () => {
-            expect(dump(fromDict(data))).toBe(read(`${name}.${mode}.expected`));
+            expect(dump(build(name))).toBe(read(`${name}.${mode}.expected`));
           });
         }
       }

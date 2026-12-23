@@ -53,6 +53,9 @@ func builtRead(t *testing.T, file string) (string, bool) {
 // implementation supplies this shim.
 func classifyNameError(err error) string {
 	text := strings.ToLower(err.Error())
+	if strings.HasPrefix(text, "reference") {
+		return "INVALID_REFERENCE"
+	}
 	if strings.Contains(text, "field") {
 		return "INVALID_FIELD_NAME"
 	}
@@ -74,11 +77,23 @@ func TestBuiltCorpus(t *testing.T) {
 	for _, name := range builtCases(t) {
 		name := name
 		t.Run(name, func(t *testing.T) {
-			raw, ok := builtRead(t, name+".build.json")
-			require.True(t, ok, "missing %s.build.json", name)
+			// A case is data JSON through FromDict, or, for a document that
+			// parses but must not be written back, ISON through Parse.
+			raw, isJSON := builtRead(t, name+".build.json")
+			source, isISON := builtRead(t, name+".build.ison")
+			require.True(t, isJSON != isISON,
+				"%s needs exactly one of .build.json and .build.ison", name)
 
-			var data map[string]interface{}
-			require.NoError(t, json.Unmarshal([]byte(raw), &data))
+			build := func() *Document {
+				if isISON {
+					doc, err := Parse(source)
+					require.NoError(t, err, "%s.build.ison", name)
+					return doc
+				}
+				var data map[string]interface{}
+				require.NoError(t, json.Unmarshal([]byte(raw), &data))
+				return FromDict(data)
+			}
 
 			for mode, dump := range modes {
 				wantErr, hasErr := builtRead(t, name+"."+mode+".expect-error")
@@ -87,7 +102,7 @@ func TestBuiltCorpus(t *testing.T) {
 				require.False(t, hasErr && hasOut,
 					"%s.%s declares both an output and a rejection", name, mode)
 
-				got, err := dump(FromDict(data))
+				got, err := dump(build())
 
 				switch {
 				case hasErr:

@@ -56,6 +56,7 @@ namespace IsonParser.Tests
         private static string Classify(Exception e)
         {
             string text = e.Message.ToLowerInvariant();
+            if (text.StartsWith("reference", StringComparison.Ordinal)) return "INVALID_REFERENCE";
             if (text.Contains("field")) return "INVALID_FIELD_NAME";
             if (text.Contains("block")) return "INVALID_BLOCK_NAME";
             return $"UNCLASSIFIED({e.GetType().Name})";
@@ -65,8 +66,15 @@ namespace IsonParser.Tests
         [MemberData(nameof(Cases))]
         public void MatchesReferenceVerdict(string name)
         {
-            string? build = Read($"{name}.build.json");
-            Assert.NotNull(build);
+            // A case is data JSON through Json.FromJson, or, for a document
+            // that parses but must not be written back, ISON through Loads.
+            string? json = Read($"{name}.build.json");
+            string? ison = Read($"{name}.build.ison");
+            Assert.True((json == null) != (ison == null),
+                $"{name} needs exactly one of .build.json and .build.ison");
+            Func<Document> build = ison != null
+                ? () => Ison.Loads(ison)
+                : () => Json.FromJson(json!);
 
             var modes = new (string Mode, Func<Document, string> Dump)[]
             {
@@ -88,7 +96,7 @@ namespace IsonParser.Tests
                 Exception? raised = null;
                 try
                 {
-                    got = dump(Json.FromJson(build!));
+                    got = dump(build());
                 }
                 catch (IsonException e)
                 {

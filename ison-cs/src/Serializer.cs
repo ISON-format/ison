@@ -386,9 +386,12 @@ namespace IsonParser
         /// <summary>
         /// Quote a string when emitting it bare would not survive a round-trip.
         ///
-        /// '\r' and '\\' would be emitted raw and corrupt on re-parse; a leading
-        /// '#' would turn into a comment and silently drop data; a value shaped
-        /// like "kind.name" alone on a line would be re-read as a block header;
+        /// Whitespace (see <see cref="IsonWhitespace"/>) would be trimmed at a
+        /// line edge or split the row; '\r' and '\\' would be emitted raw and
+        /// corrupt on re-parse; a leading '#' would turn into a comment and
+        /// silently drop data; a leading "---" would read as the summary
+        /// separator; a value shaped like "kind.name" alone on a line would be
+        /// re-read as a block header;
         /// and anything that looks like a literal (number, bool, null, or a
         /// leading ':') would come back with the wrong type.
         /// </summary>
@@ -397,11 +400,8 @@ namespace IsonParser
             if (string.IsNullOrEmpty(s)) return "\"\"";
 
             bool needsQuote =
-                s.IndexOf(' ') >= 0 ||
-                s.IndexOf('\t') >= 0 ||
+                IsonWhitespace.AnyIn(s) ||
                 s.IndexOf('"') >= 0 ||
-                s.IndexOf('\n') >= 0 ||
-                s.IndexOf('\r') >= 0 ||
                 s.IndexOf('\\') >= 0 ||
                 s.StartsWith("#", StringComparison.Ordinal) ||
                 string.Equals(s, "true", StringComparison.Ordinal) ||
@@ -410,7 +410,8 @@ namespace IsonParser
                 string.Equals(s, "~", StringComparison.Ordinal) ||
                 s.StartsWith(":", StringComparison.Ordinal) ||
                 LooksLikeNumber(s) ||
-                LooksLikeBlockHeader(s);
+                LooksLikeBlockHeader(s) ||
+                IsonWhitespace.LooksLikeSummarySeparator(s);
 
             if (!needsQuote) return s;
 
@@ -425,25 +426,71 @@ namespace IsonParser
         }
 
         /// <summary>
-        /// Whether a string would parse as a number. Mirrors Python's float()
-        /// acceptance, including the "inf"/"nan" spellings that .NET does not
-        /// parse by default.
+        /// Whether a bare string would be taken for a number by some reader,
+        /// and so must be quoted. This is the grammar of Python's float(), which
+        /// is what the reference implementation (ison-py) quotes on, so every
+        /// writer emits the same bytes:
+        /// <code>
+        ///   [sign] digits ["." [digits]] [exponent]   or   [sign] "." digits [exponent]
+        ///   [sign] "nan" | "inf" | "infinity"         (any case)
+        /// </code>
+        /// where digits may hold single '_' separators between digits and any
+        /// Unicode decimal digit, and exponent is 'e'/'E', an optional sign and
+        /// digits. It includes forms no ISON reader turns into a number ("1e5",
+        /// "+1", "1.", "nan", "1_000"); hex ("0x1F") is not part of it.
         /// </summary>
         internal static bool LooksLikeNumber(string s)
         {
-            if (s.Length == 0) return false;
+            int i = 0;
+            if (i < s.Length && (s[i] == '+' || s[i] == '-')) i++;
 
-            string body = s;
-            if (body[0] == '+' || body[0] == '-') body = body.Substring(1);
-
-            if (body.Equals("inf", StringComparison.OrdinalIgnoreCase) ||
-                body.Equals("infinity", StringComparison.OrdinalIgnoreCase) ||
-                body.Equals("nan", StringComparison.OrdinalIgnoreCase))
+            string rest = s.Substring(i);
+            if (rest.Equals("inf", StringComparison.OrdinalIgnoreCase) ||
+                rest.Equals("infinity", StringComparison.OrdinalIgnoreCase) ||
+                rest.Equals("nan", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
-            return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+            bool intPart = SkipDigits(s, ref i);
+            if (i < s.Length && s[i] == '.')
+            {
+                i++;
+                bool fracPart = SkipDigits(s, ref i);
+                if (!intPart && !fracPart) return false;
+            }
+            else if (!intPart)
+            {
+                return false;
+            }
+
+            if (i < s.Length && (s[i] == 'e' || s[i] == 'E'))
+            {
+                i++;
+                if (i < s.Length && (s[i] == '+' || s[i] == '-')) i++;
+                if (!SkipDigits(s, ref i)) return false;
+            }
+
+            return i == s.Length;
+        }
+
+        private static bool IsDecimalDigit(char c)
+        {
+            return char.GetUnicodeCategory(c) == UnicodeCategory.DecimalDigitNumber;
+        }
+
+        /// <summary>Consumes digit ('_'? digit)* at i; false if there is no digit.</summary>
+        private static bool SkipDigits(string s, ref int i)
+        {
+            if (i >= s.Length || !IsDecimalDigit(s[i])) return false;
+            i++;
+            while (i < s.Length)
+            {
+                if (IsDecimalDigit(s[i])) i++;
+                else if (s[i] == '_' && i + 1 < s.Length && IsDecimalDigit(s[i + 1])) i += 2;
+                else break;
+            }
+            return true;
         }
 
         /// <summary>

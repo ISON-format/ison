@@ -255,6 +255,23 @@ console.log(ref.toISON()); // ":user:123"
 const record = new ISON.ISONLRecord('table', 'users', ['id', 'name'], values);
 ```
 
+## Integers Beyond 2^53
+
+A JavaScript Number holds an integer exactly only up to `9007199254740991`. By default a larger integer token is rounded to the nearest double, so `9007199254740993` and `9007199254740992` read as the same value. If your data can hold such ids, choose what the reader does:
+
+```javascript
+const { loads } = require('ison-parser');
+
+const doc = loads(text, { largeIntegers: 'bigint' });  // also loadsISONL(text, options)
+doc.blocks[0].rows[0].id;   // 9007199254740993n
+```
+
+- `"round"` (default): today's behaviour.
+- `"error"`: throws `ISONSyntaxError` naming the token and its line.
+- `"bigint"`: returns an exact `BigInt`. Integers within ±(2^53−1) stay plain Numbers, so only the values that need it change type. Writers emit a `bigint` as its exact digits.
+
+Floats, quoted strings and references are unaffected. `toJSON()` refuses a `bigint`, since JSON cannot carry it; use `toDict()` or convert it first.
+
 ## ISON Format
 
 ### Tables (Structured Data)

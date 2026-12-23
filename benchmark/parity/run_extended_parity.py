@@ -52,7 +52,7 @@ MODES = {
 #: Neutral tokens for `.expect-error` files. Implementations map their own
 #: exception types onto these - the corpus cannot share class names across
 #: seven languages.
-ERROR_TOKENS = {"INVALID_FIELD_NAME", "INVALID_BLOCK_NAME"}
+ERROR_TOKENS = {"INVALID_FIELD_NAME", "INVALID_BLOCK_NAME", "INVALID_REFERENCE"}
 
 passed: list[str] = []
 failed: list[tuple[str, str]] = []
@@ -73,6 +73,8 @@ def classify(exc: Exception) -> str:
     vocabulary is shared.
     """
     text = str(exc).lower()
+    if text.startswith("reference"):
+        return "INVALID_REFERENCE"
     if "field" in text:
         return "INVALID_FIELD_NAME"
     if "block" in text:
@@ -126,7 +128,19 @@ def run_built() -> None:
     names = [n for n in read(root / "cases.txt").split("\n") if n.strip()]
 
     for name in names:
-        data = json.loads(read(root / f"{name}.build.json"))
+        json_path = root / f"{name}.build.json"
+        ison_path = root / f"{name}.build.ison"
+        if json_path.exists() == ison_path.exists():
+            check(f"built/{name}", False, "needs exactly one of .build.json and .build.ison")
+            continue
+        # A .build.ison case is a document that parses but must not be
+        # written back; everything else is constructed from data JSON.
+        if ison_path.exists():
+            source = read(ison_path)
+            build = lambda: loads(source)  # noqa: E731
+        else:
+            data = json.loads(read(json_path))
+            build = lambda: from_dict(data)  # noqa: E731
 
         for mode, dump in MODES.items():
             expected_path = root / f"{name}.{mode}.expected"
@@ -143,7 +157,7 @@ def run_built() -> None:
                     check(label, False, f"unknown error token {want!r}")
                     continue
                 try:
-                    dump(from_dict(data))
+                    dump(build())
                 except Exception as exc:  # noqa: BLE001
                     got = classify(exc)
                     check(label, got == want, f"expected {want}, raised {got}")
@@ -153,7 +167,7 @@ def run_built() -> None:
             elif expected_path.exists():
                 want = read(expected_path)
                 try:
-                    got = dump(from_dict(data))
+                    got = dump(build())
                 except Exception as exc:  # noqa: BLE001
                     check(label, False, f"raised {type(exc).__name__}: {exc}")
                 else:

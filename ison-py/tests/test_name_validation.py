@@ -25,6 +25,7 @@ from ison_parser import (
     dumps_canonical,
     dumps_isonl,
     loads,
+    loads_isonl,
 )
 
 
@@ -50,7 +51,12 @@ ALL_MODES = pytest.mark.parametrize("dump", [
     "a|b",          # ISONL delimiter
     "#flag",        # line-initial '#' is a comment
     "",
-], ids=["space", "tab", "newline", "cr", "colon", "pipe", "hash-prefix", "empty"])
+    "t\u3000",     # every reader trims the line, so whitespace at its end is lost
+    "a\u00a0b",    # and some readers split the header on Unicode whitespace
+    "\u2028t",
+    "t\x0b",
+], ids=["space", "tab", "newline", "cr", "colon", "pipe", "hash-prefix", "empty",
+        "ideographic-space", "nbsp", "line-separator", "vertical-tab"])
 def test_unwritable_field_name_is_rejected(dump, field: str) -> None:
     with pytest.raises(ISONNameError, match="field"):
         dump(_doc(field=field))
@@ -64,7 +70,10 @@ def test_unwritable_field_name_is_rejected(dump, field: str) -> None:
     ("a.b", "t"),      # header splits on the first '.', so a dot in the kind moves the boundary
     ("", "t"),
     ("table", ""),
-], ids=["name-space", "kind-space", "name-tab", "kind-dot", "kind-empty", "name-empty"])
+    ("table", "t\u00a0"),
+    ("table\u3000", "t"),
+], ids=["name-space", "kind-space", "name-tab", "kind-dot", "kind-empty", "name-empty",
+        "name-nbsp", "kind-ideographic-space"])
 def test_unwritable_block_name_is_rejected(dump, kind: str, name: str) -> None:
     with pytest.raises(ISONNameError, match="block"):
         dump(_doc(kind=kind, name=name))
@@ -180,3 +189,42 @@ def test_every_parseable_reference_survives_serialization() -> None:
         ref = doc.blocks[0].rows[0]["ref"]
         assert ref.id == expected_id, literal
         assert dumps_canonical(doc), literal
+
+
+# --- whitespace at the edge of a reference part -----------------------------
+#
+# Every reader trims the line, so whitespace at the end of a reference that
+# lands last on it is lost: ':a\u3000' read back as ':a'. Every part's edges
+# are refused, for one simple rule; whitespace inside a part is never trimmed
+# and stays legal.
+
+ALL_REF_MODES = pytest.mark.parametrize("dump,load", [
+    (dumps, loads),
+    (dumps_canonical, loads),
+    (dumps_isonl, loads_isonl),
+    (ISONLSerializer.dumps_canonical, loads_isonl),
+], ids=["dumps", "canonical", "isonl", "canonical_isonl"])
+
+
+@ALL_REF_MODES
+@pytest.mark.parametrize("ref", [
+    Reference(id="a\u3000"),
+    Reference(id="\u00a0a"),
+    Reference(id="a", type="p\u00a0"),
+    Reference(id="a", type="\u2028p"),
+    Reference(id="a\ufeff"),
+], ids=["id-trailing-ideographic", "id-leading-nbsp", "type-trailing-nbsp",
+        "type-leading-line-separator", "id-trailing-bom"])
+def test_reference_edge_whitespace_is_rejected(dump, load, ref: Reference) -> None:
+    with pytest.raises(ISONNameError, match="^reference"):
+        dump(_ref_doc(ref))
+
+
+@ALL_REF_MODES
+@pytest.mark.parametrize("ref", [
+    Reference(id="a\u00a0b"),
+    Reference(id="x", type="p\u3000q"),
+], ids=["id-internal-nbsp", "type-internal-ideographic"])
+def test_reference_internal_whitespace_round_trips(dump, load, ref: Reference) -> None:
+    back = load(dump(_ref_doc(ref))).blocks[0].rows[0]["r"]
+    assert (back.id, back.type) == (ref.id, ref.type)

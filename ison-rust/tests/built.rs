@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ison_rs::{dumps_canonical, dumps_canonical_isonl, json_to_document, ISONError};
+use ison_rs::{dumps_canonical, dumps_canonical_isonl, json_to_document, loads, ISONError};
 
 fn built_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -47,7 +47,9 @@ fn cases() -> Vec<String> {
 /// supplies this shim.
 fn classify(err: &ISONError) -> String {
     let text = err.message.to_lowercase();
-    if text.contains("field") {
+    if text.starts_with("reference") {
+        "INVALID_REFERENCE".to_string()
+    } else if text.contains("field") {
         "INVALID_FIELD_NAME".to_string()
     } else if text.contains("block") {
         "INVALID_BLOCK_NAME".to_string()
@@ -65,12 +67,25 @@ fn run_mode(name: &str, mode: &str, dump: fn(&ison_rs::Document) -> Result<Strin
         "{name}.{mode} declares both an output and a rejection"
     );
 
-    let build = read(&format!("{name}.build.json"))
-        .unwrap_or_else(|| panic!("missing {name}.build.json"));
+    // A case is data JSON through json_to_document, or, for a document that
+    // parses but must not be written back, ISON through loads.
+    let json = read(&format!("{name}.build.json"));
+    let ison = read(&format!("{name}.build.ison"));
+    assert!(
+        json.is_some() != ison.is_some(),
+        "{name} needs exactly one of .build.json and .build.ison"
+    );
+    let doc = match (json, ison) {
+        (Some(json), None) => json_to_document(&json),
+        (None, Some(ison)) => {
+            Ok(loads(&ison).unwrap_or_else(|e| panic!("{name}.build.ison: {e}")))
+        }
+        _ => unreachable!(),
+    };
 
     // A rejection may surface while building the Document or while serializing
     // it; the corpus only asserts that it surfaces.
-    let result = json_to_document(&build).and_then(|doc| dump(&doc));
+    let result = doc.and_then(|doc| dump(&doc));
 
     match (want_err, want_out) {
         (Some(token), _) => match result {

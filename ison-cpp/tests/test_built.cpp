@@ -11,6 +11,9 @@
 // corpus. To keep that from drifting, cases.txt drives the loop: a case listed
 // there with no constructor below is a FAILURE, not a silent skip.
 //
+// A <name>.build.ison case is the exception: a document that parses but must
+// not be written back. ison-cpp reads those with its own parser.
+//
 // A case declares either an output or a rejection, never both.
 
 #include "../include/ison_parser.hpp"
@@ -71,6 +74,7 @@ std::string classify(const ison::ISONError& e) {
     for (std::string::size_type i = 0; i < text.size(); ++i) {
         text[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(text[i])));
     }
+    if (text.compare(0, 9, "reference") == 0) return "INVALID_REFERENCE";
     if (text.find("field") != std::string::npos) return "INVALID_FIELD_NAME";
     if (text.find("block") != std::string::npos) return "INVALID_BLOCK_NAME";
     return std::string("UNCLASSIFIED(") + e.what() + ")";
@@ -87,11 +91,15 @@ bool build_case(const std::string& name, ison::Document& doc) {
     std::string field;       // the name under test
     std::string other = "id";
 
+    // UTF-8 as byte escapes: a \u escape in a narrow literal goes through the
+    // system code page under MSVC.
     if (name == "block_name_space")        { block_name = "my table"; field = ""; }
+    else if (name == "block_name_nbsp")    { block_name = "t\xC2\xA0"; field = ""; }
     else if (name == "field_name_colon")      field = "a:b";
     else if (name == "field_name_dot_flat")   field = "a.b";
     else if (name == "field_name_hash")     { field = "#flag"; other = "zz"; }
     else if (name == "field_name_hash_infix") field = "a#b";
+    else if (name == "field_name_ideographic_space") field = "t\xE3\x80\x80";
     else if (name == "field_name_pipe")       field = "a|b";
     else if (name == "field_name_space")      field = "first name";
     else if (name == "field_name_tab")        field = "a\tb";
@@ -133,8 +141,19 @@ void check_mode(const std::string& name, const std::string& mode) {
 
     ++checks;
 
+    // A <name>.build.ison case is a document that parses but must not be
+    // written back. This implementation has a parser, so it reads those
+    // directly; only the .build.json cases need a constructor below.
     ison::Document doc;
-    if (!build_case(name, doc)) {
+    std::string source;
+    if (read_file(name + ".build.ison", source)) {
+        try {
+            doc = ison::loads(source);
+        } catch (const ison::ISONError& e) {
+            fail(label, std::string("does not parse: ") + e.what());
+            return;
+        }
+    } else if (!build_case(name, doc)) {
         fail(label, "no constructor for this case in test_built.cpp - "
                     "it was added to cases.txt without a C++ counterpart");
         return;

@@ -19,6 +19,11 @@ from .validators import (
     collect_validators, collect_computed_fields,
 )
 from .exceptions import ValidationError, FieldError
+# The parent package loads this one lazily (ison_parser.__getattr__), so it is
+# fully initialised by the time this import runs.
+from .. import Reference as _CoreReference
+from .. import Serializer as _Serializer
+from .. import _validate_reference
 
 
 T = TypeVar("T", bound="ISONModel")
@@ -637,6 +642,10 @@ def _value_to_ison(value: Any) -> str:
         return "true" if value else "false"
 
     if isinstance(value, Reference):
+        # Held to the serializer's rule for references, as strings are held to
+        # its quoting: a reference is written bare, so one it cannot carry is
+        # refused rather than written as different data.
+        _validate_reference(_CoreReference(id=str(value.id), type=value.ref_type))
         return value.to_ison()
 
     if isinstance(value, (int, float)):
@@ -653,37 +662,16 @@ def _value_to_ison(value: Any) -> str:
 
 
 def _quote_if_needed(s: str) -> str:
-    """Quote string if it contains spaces or special characters"""
-    if not s:
-        return '""'
+    """Quote a string exactly as the ISON serializer does.
 
-    needs_quote = (
-        " " in s or
-        "\t" in s or
-        '"' in s or
-        "\n" in s or
-        s in ("true", "false", "null") or
-        s.startswith(":") or
-        _looks_like_number(s)
-    )
-
-    if needs_quote:
-        escaped = s.replace("\\", "\\\\")
-        escaped = escaped.replace('"', '\\"')
-        escaped = escaped.replace("\n", "\\n")
-        escaped = escaped.replace("\t", "\\t")
-        return f'"{escaped}"'
-
-    return s
-
-
-def _looks_like_number(s: str) -> bool:
-    """Check if string looks like a number"""
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False
+    This used to carry its own, narrower rule -- space, tab, quote and newline
+    only -- so a model written here could emit bytes that ``loads`` reads as
+    different data: a trailing U+3000 or NBSP trimmed away, a carriage return
+    or backslash left raw, a leading ``#`` read as a comment, ``---`` read as the summary
+    separator, a ``kind.name`` value read as a new block. Delegating keeps the
+    two writers from drifting apart again.
+    """
+    return _Serializer._quote_if_needed(s)
 
 
 def _field_to_json_schema(

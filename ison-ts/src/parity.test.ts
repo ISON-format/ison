@@ -19,6 +19,11 @@ import {
 
 const CORPUS = path.join(__dirname, "..", "..", "benchmark", "parity");
 
+// The corpus is read exactly: the .expected files come from ison-py, whose
+// integers are unbounded, so a Number-rounded read would differ on
+// integer_beyond_safe.
+const exact = (text: string) => loads(text, { largeIntegers: "bigint" });
+
 function read(caseName: string, suffix: string): string {
   return fs
     .readFileSync(path.join(CORPUS, `${caseName}.${suffix}`), "utf8")
@@ -44,21 +49,21 @@ describe("cross-language parity corpus", () => {
   for (const name of names) {
     describe(name, () => {
       it("canonical ISON matches reference", () => {
-        expect(dumpsCanonical(loads(read(name, "ison")))).toBe(
+        expect(dumpsCanonical(exact(read(name, "ison")))).toBe(
           read(name, "canonical.expected")
         );
       });
 
       it("regular ISON matches reference", () => {
-        expect(dumps(loads(read(name, "ison")))).toBe(read(name, "dumps.expected"));
+        expect(dumps(exact(read(name, "ison")))).toBe(read(name, "dumps.expected"));
       });
 
       it("ISONL matches reference", () => {
-        expect(dumpsIsonl(loads(read(name, "ison")))).toBe(read(name, "isonl.expected"));
+        expect(dumpsIsonl(exact(read(name, "ison")))).toBe(read(name, "isonl.expected"));
       });
 
       it("canonical ISONL matches reference", () => {
-        expect(dumpsCanonicalIsonl(loads(read(name, "ison")))).toBe(
+        expect(dumpsCanonicalIsonl(exact(read(name, "ison")))).toBe(
           read(name, "canonical_isonl.expected")
         );
       });
@@ -66,13 +71,13 @@ describe("cross-language parity corpus", () => {
       // Canonicalizing already-canonical output must be a no-op, which is what
       // makes canonical form usable for content addressing.
       it("canonical form is idempotent", () => {
-        const once = dumpsCanonical(loads(read(name, "ison")));
-        expect(dumpsCanonical(loads(once))).toBe(once);
+        const once = dumpsCanonical(exact(read(name, "ison")));
+        expect(dumpsCanonical(exact(once))).toBe(once);
       });
 
       it("round-trips through dumps stably", () => {
-        const once = dumps(loads(read(name, "ison")));
-        expect(dumps(loads(once))).toBe(once);
+        const once = dumps(exact(read(name, "ison")));
+        expect(dumps(exact(once))).toBe(once);
       });
     });
   }

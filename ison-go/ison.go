@@ -14,10 +14,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Version is the current version of the ison-go package
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 // ValueType represents the type of an ISON value
 type ValueType int
@@ -1189,9 +1191,41 @@ func looksLikeBlockHeader(s string) bool {
 	return headerPartPattern.MatchString(parts[0]) && headerPartPattern.MatchString(parts[1])
 }
 
+// looksLikeSummarySeparator reports whether s would be read as the "---"
+// summary separator when emitted unquoted as the first token on a line. This
+// reader takes only a line that is exactly "---", but ison-py, ison-js,
+// ison-cs and ison-cpp take any line starting with it, and a value is quoted if
+// any reader would misread it.
+func looksLikeSummarySeparator(s string) bool {
+	return strings.HasPrefix(s, "---")
+}
+
+// isISONWhitespace reports whether some ISON reader treats r as whitespace.
+//
+// Every reader trims each line before reading it, with its language's own
+// Unicode-aware trim, so whitespace at either end of a line is lost. A value
+// holding any of these characters is therefore quoted, and a name holding one
+// is refused. The set is the union across the seven implementations, so that
+// all of them quote the same values and emit the same bytes:
+//
+//   - Unicode White_Space: unicode.IsSpace here, char::is_whitespace in Rust,
+//     char.IsWhiteSpace in C#. Includes U+0085, U+00A0, U+2028, U+3000.
+//   - U+001C..U+001F: Python's str.strip removes them.
+//   - U+FEFF: JavaScript's String.prototype.trim removes it.
+func isISONWhitespace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) || r == 0xfeff
+}
+
+// hasISONWhitespace reports whether s holds any character isISONWhitespace
+// accepts.
+func hasISONWhitespace(s string) bool {
+	return strings.IndexFunc(s, isISONWhitespace) >= 0
+}
+
 // quoteISONIfNeeded quotes and escapes a string for regular ISON output if
 // leaving it bare would corrupt the row structure or change its parsed type:
-// whitespace and quotes, '\r' and '\\' (which the escape chain must encode),
+// whitespace (as isISONWhitespace defines it) and quotes, a leading "---" that
+// would read as the summary separator, '\r' and '\\' (which the escape chain must encode),
 // keyword and number-like strings, reference-like ':' prefixes, a leading
 // '#' that would otherwise start a comment and silently lose data, and
 // "kind.name" shapes that would otherwise start a new block.
@@ -1200,12 +1234,14 @@ func quoteISONIfNeeded(s string) string {
 		return `""`
 	}
 
-	needsQuote := strings.ContainsAny(s, " \t\"\n\r\\") ||
+	needsQuote := hasISONWhitespace(s) ||
+		strings.ContainsAny(s, "\"\\") ||
 		s == "true" || s == "false" || s == "null" ||
 		s == "TRUE" || s == "FALSE" || s == "NULL" || s == "~" ||
 		strings.HasPrefix(s, ":") ||
 		strings.HasPrefix(s, "#") ||
-		looksLikeBlockHeader(s)
+		looksLikeBlockHeader(s) ||
+		looksLikeSummarySeparator(s)
 	if !needsQuote {
 		// Number-like strings must stay strings after re-parsing
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
@@ -1254,16 +1290,24 @@ func padRight(s string, width int) string {
 	return s + strings.Repeat(" ", width-len(s))
 }
 
-// nameForbiddenChars lists the characters a block kind or name may not
-// contain; fieldForbiddenChars adds the two the field header gives meaning to.
+// nameCharForbidden reports the characters a block kind or name may not
+// contain; fieldCharForbidden adds the two the field header gives meaning to.
 //
 // Names from Parse are safe by construction - the parser could not have
-// produced them otherwise. These rules exist for the other path: a Document
+// produced them otherwise - with one exception: a header can carry whitespace
+// other than space and tab in a name ("t\u3000 id", "id a\u00a0b"), and that
+// name is refused below. These rules exist for the other path: a Document
 // built in code whose names never had to survive a parse.
 //
-//	space, tab   the field header is whitespace-separated, so "first name"
-//	             reads back as two fields
-//	newline, CR  ends the header line
+//	whitespace   as isISONWhitespace defines it. Space and tab separate the
+//	             field header, so "first name" reads back as two fields;
+//	             newline and CR end the header line. Other whitespace at a
+//	             name's edge parses, but every reader trims the line, so it
+//	             is lost when that name lands last on the header line - and
+//	             canonical sorting, not the author, decides which name that
+//	             is. Edge whitespace must therefore be refused. Internal
+//	             whitespace is refused too, for a simple rule and because the
+//	             ison-ts ISONL reader splits fields on \s+.
 //	':'          separates a field name from its type ("id:int")
 //	'|'          the ISONL field delimiter
 //	'#'          a comment, but only line-initial - "a#b" is unambiguous and
@@ -1272,10 +1316,13 @@ func padRight(s string, width int) string {
 //
 // '.' is deliberately absent for field names: dotted keys address nested
 // values and flat keys containing dots round-trip correctly.
-const (
-	nameForbiddenChars  = " \t\n\r"
-	fieldForbiddenChars = nameForbiddenChars + ":|"
-)
+func nameCharForbidden(r rune) bool {
+	return isISONWhitespace(r)
+}
+
+func fieldCharForbidden(r rune) bool {
+	return nameCharForbidden(r) || r == ':' || r == '|'
+}
 
 // describeChar names a character for an error message.
 func describeChar(r rune) string {
@@ -1289,6 +1336,9 @@ func describeChar(r rune) string {
 	case '\r':
 		return "a carriage return"
 	default:
+		if isISONWhitespace(r) {
+			return fmt.Sprintf("whitespace U+%04X", r)
+		}
 		return fmt.Sprintf("%q", r)
 	}
 }
@@ -1296,9 +1346,10 @@ func describeChar(r rune) string {
 // validateFieldName rejects a field name that cannot be written and read back
 // unchanged.
 func validateFieldName(name string) error {
-	if i := strings.IndexAny(name, fieldForbiddenChars); i >= 0 {
+	if i := strings.IndexFunc(name, fieldCharForbidden); i >= 0 {
+		r, _ := utf8.DecodeRuneInString(name[i:])
 		return fmt.Errorf("field name %q contains %s, which has no unambiguous ISON encoding",
-			name, describeChar(rune(name[i])))
+			name, describeChar(r))
 	}
 	if strings.HasPrefix(name, "#") {
 		return fmt.Errorf("field name %q starts with '#', which begins a comment; '#' elsewhere in a name is fine", name)
@@ -1313,9 +1364,10 @@ func validateFieldName(name string) error {
 // unchanged.
 func validateBlockName(kind, name string) error {
 	for _, part := range []struct{ label, value string }{{"kind", kind}, {"name", name}} {
-		if i := strings.IndexAny(part.value, nameForbiddenChars); i >= 0 {
+		if i := strings.IndexFunc(part.value, nameCharForbidden); i >= 0 {
+			r, _ := utf8.DecodeRuneInString(part.value[i:])
 			return fmt.Errorf("block %s %q contains %s, which has no unambiguous ISON encoding",
-				part.label, part.value, describeChar(rune(part.value[i])))
+				part.label, part.value, describeChar(r))
 		}
 		if part.value == "" {
 			return fmt.Errorf("block %s is empty", part.label)
@@ -1358,6 +1410,15 @@ func validateBlockNames(block *Block) error {
 // '|' is deliberately NOT rejected for ISON: ":p:a|b" parses there and reads
 // back correctly, so refusing to write it would make a valid file readable but
 // not writable.
+//
+// Other whitespace, as isISONWhitespace defines it, is refused only at the
+// edge of a part, in both forms. Every reader trims the line, so whitespace at
+// the end of a reference that lands last on it is lost: ":a\u3000" reads back
+// as ":a". Only that one edge is ever reached by the trim, but every part's
+// edges are refused, for one simple rule. This is the one place the invariant
+// above gives way: ":a\u3000 x" parses, and its reference cannot be written
+// back, because the canonical field order decides which reference lands last.
+// Whitespace inside a part is never trimmed and stays legal.
 const (
 	referenceForbiddenISON  = " \t\n\r"
 	referenceForbiddenISONL = referenceForbiddenISON + "|"
@@ -1375,11 +1436,28 @@ func validateReference(ref Reference, forbidden string) error {
 				"reference %s %q contains %s; a reference is written as ':type:id' with no quoting, so it has no unambiguous ISON encoding",
 				part.label, part.value, describeChar(rune(part.value[i])))
 		}
+		if edge, r, ok := referenceEdgeWhitespace(part.value); ok {
+			return fmt.Errorf(
+				"reference %s %q %s with %s; every reader trims the line, so whitespace at the edge of a reference part has no unambiguous ISON encoding",
+				part.label, part.value, edge, describeChar(r))
+		}
 	}
 	if ref.ID == "" {
 		return fmt.Errorf("reference id is empty")
 	}
 	return nil
+}
+
+// referenceEdgeWhitespace reports the whitespace rune at either edge of a
+// reference part, and which edge it is on.
+func referenceEdgeWhitespace(value string) (string, rune, bool) {
+	if r, _ := utf8.DecodeRuneInString(value); value != "" && isISONWhitespace(r) {
+		return "starts", r, true
+	}
+	if r, _ := utf8.DecodeLastRuneInString(value); value != "" && isISONWhitespace(r) {
+		return "ends", r, true
+	}
+	return "", 0, false
 }
 
 // validateRowReferences checks every reference a block will emit.
@@ -1462,7 +1540,8 @@ func quoteISONLIfNeeded(s string) string {
 		return `""`
 	}
 
-	needsQuote := strings.ContainsAny(s, " \t\"\n\r\\|") ||
+	needsQuote := hasISONWhitespace(s) ||
+		strings.ContainsAny(s, "\"\\|") ||
 		s == "true" || s == "false" || s == "null" ||
 		s == "TRUE" || s == "FALSE" || s == "NULL" || s == "~" ||
 		strings.HasPrefix(s, ":") ||

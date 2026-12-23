@@ -16,7 +16,7 @@
  *   const jsonObj = doc.toDict();
  *
  * Author: Mahesh Vaikri
- * Version: 1.2.0
+ * Version: 1.3.0
  */
 
 (function(global) {
@@ -205,7 +205,17 @@
         }
 
         toJSON(indent = 2) {
-            return JSON.stringify(this.toDict(), null, indent);
+            return JSON.stringify(this.toDict(), (_key, value) => {
+                if (typeof value === 'bigint') {
+                    // JSON has no BigInt, and a Number would round it: refuse
+                    // rather than write different data.
+                    throw new ISONError(
+                        `cannot write the BigInt ${value} to JSON without losing it: ` +
+                        `convert it first (toString() keeps every digit), or use toDict()`
+                    );
+                }
+                return value;
+            }, indent);
         }
     }
 
@@ -243,19 +253,76 @@
         }
     }
 
+    // Whitespace that some ISON reader strips or splits on.
+    //
+    // Every reader trims each line before reading it, with its language's own
+    // Unicode-aware trim, so whitespace at either end of a line is lost. A
+    // value holding any of these characters is therefore quoted, and a name
+    // holding one is refused. The set is the union across the seven
+    // implementations, so that all of them quote the same values and emit the
+    // same bytes: Unicode White_Space (Rust, Go and C# trim exactly this; it
+    // includes U+0085, which String.prototype.trim here does not), plus
+    // U+001C..U+001F, which Python's str.strip removes, plus U+FEFF, which
+    // String.prototype.trim removes.
+    const ISON_WHITESPACE =
+        /[\t\n\v\f\r \u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+
+    // Whether a bare value would be read as the '---' summary separator. This
+    // reader, ison-py, ison-cs and ison-cpp take any line starting with '---'
+    // as the separator; ison-rust, ison-ts and ison-go only a line that is
+    // exactly '---'. A value is quoted if any reader would misread it.
+    function looksLikeSummarySeparator(s) {
+        return s.startsWith('---');
+    }
+
+    // Whether a bare string would be taken for a number by some reader, and
+    // so must be quoted. This is the grammar of Python's float(), which is
+    // what the reference implementation (ison-py) quotes on; every writer
+    // follows it so that all of them emit the same bytes:
+    //
+    //   [sign] digits ["." [digits]] [exponent]   or   [sign] "." digits [exponent]
+    //   [sign] "nan" | "inf" | "infinity"         (any case)
+    //
+    // where digits may hold single "_" separators between digits and any
+    // Unicode decimal digit (Nd), and exponent is "e"/"E", an optional sign
+    // and digits. That includes forms no ISON reader turns into a number
+    // ("1e5", "+1", "1.", "nan", "1_000"): quoting them keeps the bytes
+    // identical, and means a reader that later accepts such a literal cannot
+    // turn a string into a number. Hex ("0x1F") is not part of the grammar and
+    // stays bare.
+    const NUMBER_DIGITS = '\\p{Nd}(?:_?\\p{Nd})*';
+    const NUMBER_LOOKALIKE = new RegExp(
+        `^[+-]?(?:(?:${NUMBER_DIGITS})?\\.${NUMBER_DIGITS}|${NUMBER_DIGITS}\\.?)(?:[eE][+-]?${NUMBER_DIGITS})?$` +
+        '|^[+-]?(?:nan|inf|infinity)$',
+        'iu'
+    );
+
+    function looksLikeNumber(s) {
+        return NUMBER_LOOKALIKE.test(s);
+    }
+
     // =============================================================================
     // Name validation
     // =============================================================================
     //
     // Names from loads() are safe by construction - the parser could not have
-    // produced them otherwise. These rules exist for the other path: a Document
-    // built in code whose names never had to survive a parse.
+    // produced them otherwise - with one exception: a header can carry
+    // whitespace other than space and tab in a name ('t\u3000 id',
+    // 'id a\u00a0b'), and that name is refused below. These rules exist for
+    // the other path: a Document built in code whose names never had to
+    // survive a parse.
     //
     // Each forbidden character is one the reader gives a meaning to:
     //
-    //   space, tab   the field header is whitespace-separated, so 'first name'
-    //                reads back as two fields
-    //   newline, CR  ends the header line
+    //   whitespace   as ISON_WHITESPACE defines it. Space and tab separate the
+    //                field header, so 'first name' reads back as two fields;
+    //                newline and CR end the header line. Other whitespace at a
+    //                name's edge parses, but every reader trims the line, so
+    //                it is lost when that name lands last on the header line -
+    //                and canonical sorting, not the author, decides which name
+    //                that is. Edge whitespace must therefore be refused.
+    //                Internal whitespace is refused too, for a simple rule and
+    //                because the ison-ts ISONL reader splits fields on \s+.
     //   ':'          separates a field name from its type ('id:int')
     //   '|'          the ISONL field delimiter
     //   '#'          a comment, but only line-initial - 'a#b' is unambiguous
@@ -263,26 +330,36 @@
     //
     // '.' is deliberately absent for field names: dotted keys address nested
     // values and flat keys containing dots round-trip correctly.
-    const NAME_FORBIDDEN_CHARS = ['\t', '\n', '\r', ' '];
-    const FIELD_FORBIDDEN_CHARS = [...NAME_FORBIDDEN_CHARS, ':', '|'];
+    const FIELD_FORBIDDEN_CHARS = [':', '|'];
 
     const CHAR_NAMES = {
         ' ': 'a space', '\t': 'a tab', '\n': 'a newline', '\r': 'a carriage return',
     };
 
     function describeChar(ch) {
-        return CHAR_NAMES[ch] || JSON.stringify(ch);
+        if (CHAR_NAMES[ch]) return CHAR_NAMES[ch];
+        if (ISON_WHITESPACE.test(ch)) {
+            return `whitespace U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+        }
+        return JSON.stringify(ch);
+    }
+
+    /** The first character of `value` that a name may not hold, or null. */
+    function firstForbidden(value, extra = []) {
+        for (const ch of value) {
+            if (ISON_WHITESPACE.test(ch) || extra.includes(ch)) return ch;
+        }
+        return null;
     }
 
     /** Reject a field name that cannot be written and read back unchanged. */
     function validateFieldName(name) {
-        for (const ch of FIELD_FORBIDDEN_CHARS) {
-            if (name.includes(ch)) {
-                throw new ISONNameError(
-                    `field name ${JSON.stringify(name)} contains ${describeChar(ch)}, ` +
-                    `which has no unambiguous ISON encoding`
-                );
-            }
+        const ch = firstForbidden(name, FIELD_FORBIDDEN_CHARS);
+        if (ch !== null) {
+            throw new ISONNameError(
+                `field name ${JSON.stringify(name)} contains ${describeChar(ch)}, ` +
+                `which has no unambiguous ISON encoding`
+            );
         }
         if (name.startsWith('#')) {
             throw new ISONNameError(
@@ -298,13 +375,12 @@
     /** Reject a block header that cannot be written and read back unchanged. */
     function validateBlockName(kind, name) {
         for (const [label, value] of [['kind', kind], ['name', name]]) {
-            for (const ch of NAME_FORBIDDEN_CHARS) {
-                if (value.includes(ch)) {
-                    throw new ISONNameError(
-                        `block ${label} ${JSON.stringify(value)} contains ${describeChar(ch)}, ` +
-                        `which has no unambiguous ISON encoding`
-                    );
-                }
+            const ch = firstForbidden(value);
+            if (ch !== null) {
+                throw new ISONNameError(
+                    `block ${label} ${JSON.stringify(value)} contains ${describeChar(ch)}, ` +
+                    `which has no unambiguous ISON encoding`
+                );
             }
             if (!value) {
                 throw new ISONNameError(`block ${label} is empty`);
@@ -344,6 +420,16 @@
     // '|' is deliberately NOT rejected for ISON: ':p:a|b' parses there and
     // reads back correctly, so refusing to write it would make a valid file
     // readable but not writable.
+    //
+    // Other whitespace, as ISON_WHITESPACE defines it, is refused only at the
+    // edge of a part, in both forms. Every reader trims the line, so whitespace
+    // at the end of a reference that lands last on it is lost: ':a\u3000' reads
+    // back as ':a'. Only that one edge is ever reached by the trim, but every
+    // part's edges are refused, for one simple rule. This is the one place the
+    // invariant above gives way: ':a\u3000 x' parses, and its reference cannot
+    // be written back, because the canonical field order decides which
+    // reference lands last. Whitespace inside a part is never trimmed and stays
+    // legal.
     const REFERENCE_FORBIDDEN_ISON = ['\t', '\n', '\r', ' '];
     const REFERENCE_FORBIDDEN_ISONL = [...REFERENCE_FORBIDDEN_ISON, '|'];
 
@@ -357,6 +443,16 @@
                         `reference ${label} ${JSON.stringify(value)} contains ${describeChar(ch)}; ` +
                         `a reference is written as ':type:id' with no quoting, so it has no ` +
                         `unambiguous ISON encoding`
+                    );
+                }
+            }
+            const text = String(value);
+            for (const [edge, ch] of [['starts', text.charAt(0)], ['ends', text.charAt(text.length - 1)]]) {
+                if (ch && ISON_WHITESPACE.test(ch)) {
+                    throw new ISONNameError(
+                        `reference ${label} ${JSON.stringify(text)} ${edge} with ${describeChar(ch)}; ` +
+                        `every reader trims the line, so whitespace at the edge of a reference part ` +
+                        `has no unambiguous ISON encoding`
                     );
                 }
             }
@@ -543,12 +639,65 @@
     // Type Inference
     // =============================================================================
 
+    // What a reader does with an integer token outside +/-(2^53-1), which a
+    // JavaScript Number cannot hold exactly:
+    //   'round'  (default) read it as a Number, rounding to the nearest double.
+    //            This is the 1.x behaviour, and it is silent: 9007199254740993
+    //            and 9007199254740992 become the same value.
+    //   'error'  throw an ISONSyntaxError naming the token and its line.
+    //   'bigint' return an exact BigInt. Integers inside the safe range are
+    //            still plain Numbers, so only the values that need it change type.
+    // Floats, quoted strings and references are not affected in any mode. No
+    // int64 limit is applied: the parser's job is to not lose digits.
+    const LARGE_INTEGER_MODES = ['round', 'error', 'bigint'];
+    const MAX_SAFE_DIGITS = String(Number.MAX_SAFE_INTEGER);
+
+    function resolveLargeIntegers(options) {
+        const mode = options && options.largeIntegers !== undefined ? options.largeIntegers : 'round';
+        if (!LARGE_INTEGER_MODES.includes(mode)) {
+            throw new ISONError(
+                `invalid largeIntegers option ${JSON.stringify(mode)}; ` +
+                `expected one of ${LARGE_INTEGER_MODES.map(m => `'${m}'`).join(', ')}`
+            );
+        }
+        return mode;
+    }
+
+    function isBeyondSafeInteger(token) {
+        const digits = token.startsWith('-') ? token.substring(1) : token;
+        const trimmed = digits.replace(/^0+(?=[0-9])/, '');
+        if (trimmed.length !== MAX_SAFE_DIGITS.length) {
+            return trimmed.length > MAX_SAFE_DIGITS.length;
+        }
+        return trimmed > MAX_SAFE_DIGITS;
+    }
+
+    // Read an integer token (matching INTEGER_PATTERN) according to the mode.
+    function parseIntegerToken(token, mode, line) {
+        if (mode !== 'round' && isBeyondSafeInteger(token)) {
+            if (mode === 'bigint') {
+                return BigInt(token);
+            }
+            throw new ISONSyntaxError(
+                `integer ${token} is outside \u00b1(2^53-1) and cannot be held exactly by a ` +
+                `JavaScript Number; quote it as a string, or read with ` +
+                `{ largeIntegers: 'bigint' }`,
+                line,
+                0
+            );
+        }
+        // An integer has no negative zero: '-0' is the integer 0, as in ison-py.
+        // parseInt gives -0, which would then be written as the float '-0.0'.
+        const n = parseInt(token, 10);
+        return n === 0 ? 0 : n;
+    }
+
     class TypeInferrer {
         static INTEGER_PATTERN = /^-?[0-9]+$/;
         static FLOAT_PATTERN = /^-?[0-9]+\.[0-9]+$/;
         static REFERENCE_PATTERN = /^:(.+)$/;
 
-        static infer(token, wasQuoted = false) {
+        static infer(token, wasQuoted = false, largeIntegers = 'round', line = 0) {
             // Quoted strings are always strings
             if (wasQuoted) {
                 return token;
@@ -570,7 +719,7 @@
 
             // Integer
             if (TypeInferrer.INTEGER_PATTERN.test(token)) {
-                return parseInt(token, 10);
+                return parseIntegerToken(token, largeIntegers, line);
             }
 
             // Float
@@ -599,7 +748,8 @@
     // =============================================================================
 
     class Parser {
-        constructor(text) {
+        constructor(text, options = {}) {
+            this.largeIntegers = resolveLargeIntegers(options);
             this.text = text;
             this.lines = text.split('\n');
             this.lineNum = 0;
@@ -750,7 +900,7 @@
 
             let values = [];
             for (let i = 0; i < rawTokens.length; i++) {
-                const typedValue = TypeInferrer.infer(rawTokens[i], tokenInfo[i]);
+                const typedValue = TypeInferrer.infer(rawTokens[i], tokenInfo[i], this.largeIntegers, this.lineNum + 1);
                 values.push(typedValue);
             }
 
@@ -965,6 +1115,10 @@
                 return formatNumber(value, isFloat);
             }
 
+            if (typeof value === 'bigint') {
+                return value.toString();
+            }
+
             if (typeof value === 'string') {
                 return Serializer._quoteIfNeeded(value);
             }
@@ -995,11 +1149,8 @@
             // comment) and silently lose data. A bare value matching
             // 'kind.name' would be mistaken for a block header on re-parse.
             const needsQuote = (
-                s.includes(' ') ||
-                s.includes('\t') ||
+                ISON_WHITESPACE.test(s) ||
                 s.includes('"') ||
-                s.includes('\n') ||
-                s.includes('\r') ||
                 s.includes('\\') ||
                 s.startsWith('#') ||
                 s === 'true' ||
@@ -1008,7 +1159,8 @@
                 s === '~' ||
                 s.startsWith(':') ||
                 Serializer._looksLikeNumber(s) ||
-                Serializer._looksLikeBlockHeader(s)
+                Serializer._looksLikeBlockHeader(s) ||
+                looksLikeSummarySeparator(s)
             );
 
             if (needsQuote) {
@@ -1024,7 +1176,7 @@
         }
 
         static _looksLikeNumber(s) {
-            return !isNaN(parseFloat(s)) && isFinite(s);
+            return looksLikeNumber(s);
         }
 
         // Mirrors Parser._looksLikeHeader: a lone token of this shape at the
@@ -1280,8 +1432,8 @@
      * @returns {Document} Document object containing parsed blocks
      * @throws {ISONSyntaxError} If parsing fails
      */
-    function loads(text) {
-        const parser = new Parser(text);
+    function loads(text, options = {}) {
+        const parser = new Parser(text, options);
         return parser.parse();
     }
 
@@ -1579,7 +1731,8 @@
             '|': '|',
         };
 
-        constructor() {
+        constructor(options = {}) {
+            this.largeIntegers = resolveLargeIntegers(options);
             this.lineNum = 0;
         }
 
@@ -1639,7 +1792,7 @@
             // Infer types for values
             let typedValues = [];
             for (let i = 0; i < rawValues.length; i++) {
-                typedValues.push(TypeInferrer.infer(rawValues[i], tokenInfo[i]));
+                typedValues.push(TypeInferrer.infer(rawValues[i], tokenInfo[i], this.largeIntegers, lineNum));
             }
 
             const keep = Parser._stripInlineComment(rawValues, tokenInfo);
@@ -1874,6 +2027,10 @@
                 return formatNumber(value, isFloat);
             }
 
+            if (typeof value === 'bigint') {
+                return value.toString();
+            }
+
             if (typeof value === 'string') {
                 return ISONLSerializer._quoteIfNeeded(value);
             }
@@ -1892,11 +2049,8 @@
             }
 
             const needsQuote = (
-                s.includes(' ') ||
-                s.includes('\t') ||
+                ISON_WHITESPACE.test(s) ||
                 s.includes('"') ||
-                s.includes('\n') ||
-                s.includes('\r') ||
                 s.includes('\\') ||
                 s.includes('|') ||
                 s.startsWith('#') ||
@@ -1905,7 +2059,7 @@
                 s === 'null' ||
                 s === '~' ||
                 s.startsWith(':') ||
-                (!isNaN(parseFloat(s)) && isFinite(s))
+                looksLikeNumber(s)
             );
 
             if (needsQuote) {
@@ -2024,8 +2178,8 @@
      * @param {string} text - ISONL formatted string
      * @returns {Document} Document object containing parsed blocks
      */
-    function loadsISONL(text) {
-        const parser = new ISONLParser();
+    function loadsISONL(text, options = {}) {
+        const parser = new ISONLParser(options);
         return parser.parseToDocument(text);
     }
 
@@ -2139,7 +2293,7 @@
         isonlStream,
 
         // Version
-        version: '1.0.2'
+        version: '1.3.0'
     };
 
     // Export for different environments

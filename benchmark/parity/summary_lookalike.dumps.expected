@@ -1,0 +1,11 @@
+table.dashes
+v
+"---"
+"----"
+"---x"
+a
+
+table.pairs
+k n
+"---" 1
+x "---"

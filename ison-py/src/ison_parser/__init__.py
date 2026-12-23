@@ -23,7 +23,7 @@ Usage:
     doc = loads_isonl(isonl_text)
 
 Author: Mahesh Vaikri
-Version: 1.2.0
+Version: 1.3.0
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from functools import lru_cache
 from typing import Any, Optional, Generator
 from pathlib import Path
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __author__ = "Mahesh Vaikri"
 
 # =============================================================================
@@ -271,16 +271,24 @@ class ISONNameError(ISONError):
 # Name validation
 # =============================================================================
 #
-# Names arriving from loads() are safe by construction - the parser could not
-# have produced them otherwise. These rules exist for the other path: a
-# Document built in code, from from_dict() or by hand, whose names never had
-# to survive a parse.
+# Names from loads() are safe by construction - the parser could not have
+# produced them otherwise - with one exception: a header can carry whitespace
+# other than space and tab in a name ('t\u3000 id', 'id a\u00a0b'), and that
+# name is refused below. These rules exist for the other path: a Document built
+# in code, from from_dict() or by hand, whose names never had to survive a
+# parse.
 #
 # Each forbidden character is one the reader gives a meaning to:
 #
-#   space, tab   the field header is whitespace-separated, so 'first name'
-#                reads back as two fields
-#   newline, CR  ends the header line
+#   whitespace   as _is_ison_whitespace defines it. Space and tab separate the
+#                field header, so 'first name' reads back as two fields;
+#                newline and CR end the header line. Other whitespace at a
+#                name's edge parses, but every reader trims the line, so it is
+#                lost when that name lands last on the header line - and
+#                canonical sorting, not the author, decides which name that is.
+#                Edge whitespace must therefore be refused. Internal whitespace
+#                is refused too, for a simple rule and because the ison-ts
+#                ISONL reader splits fields on \s+.
 #   ':'          separates a field name from its type ('id:int')
 #   '|'          the ISONL field delimiter
 #   '#'          a comment, but only line-initial - 'a#b' is unambiguous and
@@ -289,25 +297,66 @@ class ISONNameError(ISONError):
 #
 # '.' is deliberately absent for field names: dotted keys address nested
 # values and flat keys containing dots round-trip correctly.
-_NAME_FORBIDDEN_CHARS = ('\t', '\n', '\r', ' ')
-_FIELD_FORBIDDEN_CHARS = _NAME_FORBIDDEN_CHARS + (':', '|')
+_FIELD_FORBIDDEN_CHARS = (':', '|')
+
+
+def _is_ison_whitespace(ch: str) -> bool:
+    """Whether some ISON reader treats ``ch`` as whitespace.
+
+    Every reader trims each line before reading it, with its language's own
+    Unicode-aware trim, so whitespace at either end of a line is lost. A value
+    holding any of these characters is therefore quoted, and a name holding
+    one is refused. The set is the union across the seven implementations, so
+    that all of them quote the same values and emit the same bytes:
+
+    - Unicode White_Space: Rust ``char::is_whitespace``, Go ``unicode.IsSpace``,
+      C# ``char.IsWhiteSpace``. Includes U+0085, U+00A0, U+2028, U+3000.
+    - U+001C..U+001F: ``str.strip`` here removes them.
+    - U+FEFF: JavaScript's ``String.prototype.trim`` removes it.
+    """
+    return ch.isspace() or ch == '\ufeff'
+
+
+def _has_ison_whitespace(s: str) -> bool:
+    return any(_is_ison_whitespace(ch) for ch in s)
+
+
+def _looks_like_summary_separator(s: str) -> bool:
+    """Whether a bare value would be read as the '---' summary separator.
+
+    This reader, ison-js, ison-cs and ison-cpp treat any line starting with
+    '---' as the separator; ison-rust, ison-ts and ison-go only a line that is
+    exactly '---'. A value is quoted if any reader would misread it.
+    """
+    return s.startswith('---')
 
 _CHAR_NAMES = {' ': 'a space', '\t': 'a tab', '\n': 'a newline',
                '\r': 'a carriage return'}
 
 
 def _describe(ch: str) -> str:
-    return _CHAR_NAMES.get(ch, f"{ch!r}")
+    if ch in _CHAR_NAMES:
+        return _CHAR_NAMES[ch]
+    if _is_ison_whitespace(ch):
+        return f"whitespace U+{ord(ch):04X}"
+    return f"{ch!r}"
+
+
+def _first_forbidden(value: str, extra: tuple = ()) -> Optional[str]:
+    for ch in value:
+        if _is_ison_whitespace(ch) or ch in extra:
+            return ch
+    return None
 
 
 def _validate_field_name(name: str) -> None:
     """Reject a field name that cannot be written and read back unchanged."""
-    for ch in _FIELD_FORBIDDEN_CHARS:
-        if ch in name:
-            raise ISONNameError(
-                f"field name {name!r} contains {_describe(ch)}, which has no "
-                f"unambiguous ISON encoding"
-            )
+    ch = _first_forbidden(name, _FIELD_FORBIDDEN_CHARS)
+    if ch is not None:
+        raise ISONNameError(
+            f"field name {name!r} contains {_describe(ch)}, which has no "
+            f"unambiguous ISON encoding"
+        )
     if name.startswith('#'):
         raise ISONNameError(
             f"field name {name!r} starts with '#', which begins a comment; "
@@ -320,12 +369,12 @@ def _validate_field_name(name: str) -> None:
 def _validate_block_name(kind: str, name: str) -> None:
     """Reject a block header that cannot be written and read back unchanged."""
     for label, value in (('kind', kind), ('name', name)):
-        for ch in _NAME_FORBIDDEN_CHARS:
-            if ch in value:
-                raise ISONNameError(
-                    f"block {label} {value!r} contains {_describe(ch)}, which "
-                    f"has no unambiguous ISON encoding"
-                )
+        ch = _first_forbidden(value)
+        if ch is not None:
+            raise ISONNameError(
+                f"block {label} {value!r} contains {_describe(ch)}, which "
+                f"has no unambiguous ISON encoding"
+            )
         if not value:
             raise ISONNameError(f"block {label} is empty")
     # The header splits on the first '.', so a dot in the kind would move the
@@ -377,6 +426,15 @@ def _dotted_path_parts(path: str) -> tuple[str, ...]:
 # not writable. Converting such a document to ISONL now raises rather than
 # silently corrupting it, which is the honest outcome for a document one form
 # can hold and the other cannot.
+#
+# Other whitespace, as _is_ison_whitespace defines it, is refused only at the
+# edge of a part, in both forms. Every reader trims the line, so whitespace at
+# the end of a reference that lands last on it is lost: ':a\u3000' reads back
+# as ':a'. Only that one edge is ever reached by the trim, but every part's
+# edges are refused, for one simple rule. This is the one place the invariant
+# above gives way: ':a\u3000 x' parses, and its reference cannot be written
+# back, because the canonical field order decides which reference lands last.
+# Whitespace inside a part is never trimmed and stays legal.
 _REFERENCE_FORBIDDEN_ISON = ('\t', '\n', '\r', ' ')
 _REFERENCE_FORBIDDEN_ISONL = _REFERENCE_FORBIDDEN_ISON + ('|',)
 
@@ -392,6 +450,13 @@ def _validate_reference(ref: 'Reference', forbidden=_REFERENCE_FORBIDDEN_ISON) -
                     f"reference {label} {value!r} contains {_describe(ch)}; a "
                     f"reference is written as ':type:id' with no quoting, so "
                     f"it has no unambiguous ISON encoding"
+                )
+        for edge, ch in (('starts', value[:1]), ('ends', value[-1:])):
+            if ch and _is_ison_whitespace(ch):
+                raise ISONNameError(
+                    f"reference {label} {value!r} {edge} with {_describe(ch)}; "
+                    f"every reader trims the line, so whitespace at the edge "
+                    f"of a reference part has no unambiguous ISON encoding"
                 )
     if not ref.id:
         raise ISONNameError("reference id is empty")
@@ -1120,17 +1185,15 @@ class Serializer:
         # shaped like 'kind.name' alone on a line would be re-parsed as a
         # new block header.
         needs_quote = (
-            ' ' in s or
-            '\t' in s or
+            _has_ison_whitespace(s) or
             '"' in s or
-            '\n' in s or
-            '\r' in s or
             '\\' in s or
             s.startswith('#') or
             s in ('true', 'false', 'null', '~') or
             s.startswith(':') or
             cls._looks_like_number(s) or
-            cls._looks_like_block_header(s)
+            cls._looks_like_block_header(s) or
+            _looks_like_summary_separator(s)
         )
 
         if needs_quote:
@@ -1886,11 +1949,8 @@ class ISONLSerializer:
             return '""'
 
         needs_quote = (
-            ' ' in s or
-            '\t' in s or
+            _has_ison_whitespace(s) or
             '"' in s or
-            '\n' in s or
-            '\r' in s or
             '\\' in s or
             '|' in s or
             s.startswith('#') or

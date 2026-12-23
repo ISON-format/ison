@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.3.0] - 2026-12-20
+
+> **Canonical bytes change.** Strings holding whitespace other than space and
+> tab, and strings starting with `---`, are now quoted, so documents containing
+> them serialize differently. Anything storing ISONCS hashes of such documents
+> will see them move once.
+>
+> The same applies to strings that look like a number (`1e5`, `+1`, `nan`,
+> `1_000`, ...), see the number entry under Fixed.
+
+### Fixed
+
+- **Unicode Whitespace Was Lost At Line Edges (CRITICAL)**: every reader trims each line with its language's Unicode-aware trim, but the writer quoted only strings containing a space, tab, newline or CR. A string holding other whitespace -- U+00A0, U+3000, U+0085, U+2028, `\x0b`, `\x0c` and the rest -- was written bare and lost that whitespace at either end of a line: `"a\u3000"` as the last cell read back as `"a"`, and `"\u00a0"` alone read back as a blank line that ended the block. A string holding any whitespace is now quoted, in all four serializers (ISON, canonical ISON, ISONL, canonical ISONL). The set is the union of what the seven readers trim -- Unicode `White_Space`, plus U+001C..U+001F (Python) and U+FEFF (JavaScript) -- so all seven quote the same strings and emit the same bytes.
+- **A Cell Holding `---` Became The Summary Separator**: a one-column row holding `---` was written bare and read back as the summary separator, and the rows after it were lost. A string starting with `---` is now quoted in ISON. This reader takes only a line that is exactly `---` as the separator, but ison-py, ison-js, ison-cs and ison-cpp take any line starting with `---`, so the prefix is quoted, not only the exact string. ISONL has no separator and is unchanged.
+- **Strings That Look Like Numbers Are Quoted By The Same Rule As ison-py**: `1_000` was written bare where ison-py quotes it. Now the grammar of Python's `float()` -- an optional sign, digits (with single `_` separators) with an optional `.` and exponent, or `nan`/`inf`/`infinity` in any case -- in every serializer, so all ports emit the same bytes. Known gap: non-ASCII decimal digits, which Python also accepts, are not recognised. Pinned by the new `number_lookalike` parity case. **Canonical bytes, and hashes built from them, change for any document holding such a string.**
+
+### Changed
+
+- **Names Holding Unicode Whitespace Are Refused**: a header is trimmed like a row, so a field named `t\u3000` written last read back as `t`. A field name, block kind or block name holding any whitespace in the set above now returns `Err(ISONError)`, as a name holding a space already did. Whitespace at a name's edge parses, but is lost when that name lands last on the header line, and canonical sorting decides where that is, so edge whitespace must be refused. Internal whitespace is refused too, for a simple rule and because the ison-ts ISONL reader splits fields on `\s+`. This is deliberate: unlike the 1.1.0 rule it refuses some names that parse: headers such as `t\u3000 id` (where `t\u3000` is not last) and `id a\u00a0b` read, and now cannot be written back.
+- **References With Whitespace At An Edge Are Refused**: a reference is written bare, so `:a\u3000` as the last cell read back as `:a`. A reference id or type that starts or ends with whitespace from the set above now returns `Err(ISONError)` in all four serializers, as one holding a space already did. Only the end of a reference is ever reached by a reader's trim, but both edges of every part are refused, for one simple rule; whitespace inside a part (`:a\u00a0b`) stays legal. Like the name rule, this deliberately refuses something that parses: `:a\u3000 x` reads, and now cannot be written back, because the canonical field order decides which reference lands last.
+
+### Known issues
+
+- **The RudraDB plugin's ISONL writer is not updated**: `plugins::rudradb_plugin` formats ISONL strings with its own `format_isonl_value`, which quotes only a space, tab, `|`, `true`, `false` and `null`. It does not apply the whitespace or `---` rules above, and it already missed `\r`, a leading `#`, `~` and number-like strings. The plugin's `rudradb` feature cannot be built: the `rudradb` crate is unpublished and the feature is commented out in `Cargo.toml`. It should delegate to the crate's ISONL quoting when that feature is enabled again.
+
 ## [1.2.0] - 2026-09-03
 
 > **Canonical bytes change.** Documents containing integral floats serialize

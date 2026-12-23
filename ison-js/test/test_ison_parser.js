@@ -891,6 +891,126 @@ test('test_ison_roundtrip_property', () => {
     }
 });
 
+// Every writer, paired with the reader for its format.
+const WRITERS = [
+    ['dumps', (d) => ISON.dumps(d), ISON.loads],
+    ['dumps aligned', (d) => ISON.dumps(d, true), ISON.loads],
+    ['dumpsCanonical', (d) => ISON.dumpsCanonical(d), ISON.loads],
+    ['dumpsISONL', (d) => ISON.dumpsISONL(d), ISON.loadsISONL],
+    ['dumpsCanonicalISONL', (d) => ISON.dumpsCanonicalISONL(d), ISON.loadsISONL],
+];
+
+function sameRow(fields, got, want) {
+    return fields.every((f) => got[f] === want[f]) &&
+        Object.keys(got).length === fields.length;
+}
+
+test('test_unicode_whitespace_values_roundtrip', () => {
+    // Every reader trims each line with Unicode-aware trimming, so a value
+    // holding whitespace other than space and tab lost it at a line edge when
+    // written bare: "a\u3000" as the last cell read back as "a", and "\u00a0"
+    // alone read back as a blank line that ended the block.
+    const values = [
+        'a\u00a0', '\u3000', 'x\u2028y', '\u000b', '\u0085z', '\u000c', '\u2029',
+        '\u1680', '\ufeff', '\u001c', 'a\u202f', '\u205fb',
+    ];
+    for (const v of values) {
+        const layouts = [
+            [['v', 'w'], { v, w: 'x' }],
+            [['w', 'v'], { w: 'x', v }],
+            [['v'], { v }],
+        ];
+        for (const [fields, row] of layouts) {
+            const doc = new ISON.Document();
+            doc.blocks.push(new ISON.Block('table', 't', fields, [row]));
+            for (const [label, write, read] of WRITERS) {
+                const out = write(doc);
+                const back = read(out);
+                const where = `${label}: ${JSON.stringify(v)} in ${fields} -> ${JSON.stringify(out)}`;
+                assertEqual(back.blocks.length, 1, where);
+                assertEqual(back.blocks[0].rows.length, 1, where);
+                assert(sameRow(fields, back.blocks[0].rows[0], row), where);
+            }
+        }
+    }
+});
+
+test('test_summary_separator_lookalike_roundtrip', () => {
+    // A one-column row holding "---" was written bare and read back as the
+    // summary separator. This reader takes any line starting with "---" as
+    // the separator, so "----" and "---x" were lost the same way.
+    const cells = ['a', '---', 'b', '----', '---x'];
+    const doc = new ISON.Document();
+    doc.blocks.push(new ISON.Block('table', 't', ['v'], cells.map((v) => ({ v }))));
+    for (const [label, write, read] of WRITERS) {
+        const out = write(doc);
+        const back = read(out);
+        const got = back.blocks[0].rows.map((r) => r.v).sort();
+        assertEqual(JSON.stringify(got), JSON.stringify([...cells].sort()), `${label}: ${JSON.stringify(out)}`);
+        assert(!back.blocks[0].summary, `${label}: summary set by ${JSON.stringify(out)}`);
+    }
+});
+
+test('test_unicode_whitespace_names_rejected', () => {
+    // A header is trimmed like a row, so a field named "t\u3000" written last
+    // read back as "t".
+    const cases = [
+        new ISON.Block('table', 't', ['t\u3000'], [{ 't\u3000': 1 }]),
+        new ISON.Block('table', 't', ['a\u00a0b'], [{ 'a\u00a0b': 1 }]),
+        new ISON.Block('table', 't\u00a0', ['id'], [{ id: 1 }]),
+    ];
+    for (const block of cases) {
+        const doc = new ISON.Document();
+        doc.blocks.push(block);
+        for (const [label, write] of WRITERS) {
+            let threw = null;
+            try { write(doc); } catch (e) { threw = e; }
+            assert(threw instanceof ISON.ISONNameError,
+                `${label} accepted ${JSON.stringify(block.name)} / ${JSON.stringify(block.fields)}`);
+        }
+    }
+});
+
+function refDoc(ref) {
+    // The reference sits in the last column, where a reader's line trim
+    // would reach it.
+    const doc = new ISON.Document();
+    doc.blocks.push(new ISON.Block('table', 't', ['id', 'ref'], [{ id: 1, ref }]));
+    return doc;
+}
+
+test('test_reference_edge_whitespace_rejected', () => {
+    // A reference is written bare, so whitespace at its end is trimmed away
+    // when it lands last on the line: :a\u3000 read back as :a. Every part's
+    // edges are refused, for one simple rule.
+    const cases = [
+        new ISON.Reference('a\u3000'),
+        new ISON.Reference('\u00a0a'),
+        new ISON.Reference('a', 'p\u00a0'),
+        new ISON.Reference('a', '\u2028p'),
+        new ISON.Reference('a\ufeff'),
+    ];
+    for (const ref of cases) {
+        for (const [label, write] of WRITERS) {
+            let threw = null;
+            try { write(refDoc(ref)); } catch (e) { threw = e; }
+            assert(threw instanceof ISON.ISONNameError && threw.message.startsWith('reference '),
+                `${label} accepted ${JSON.stringify(ref)}`);
+        }
+    }
+});
+
+test('test_reference_internal_whitespace_roundtrips', () => {
+    for (const ref of [new ISON.Reference('a\u00a0b'), new ISON.Reference('x', 'p\u3000q')]) {
+        for (const [label, write, read] of WRITERS) {
+            const out = write(refDoc(ref));
+            const back = read(out).blocks[0].rows[0].ref;
+            assertEqual(back.id, ref.id, `${label}: ${JSON.stringify(out)}`);
+            assertEqual(back.type, ref.type, `${label}: ${JSON.stringify(out)}`);
+        }
+    }
+});
+
 // =============================================================================
 // Run Tests
 // =============================================================================

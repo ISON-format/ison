@@ -46,6 +46,7 @@ a first-column sort cannot order at all).
 built/
   cases.txt
   <name>.build.json                 data JSON, fed to from_dict / FromJson
+  <name>.build.ison                 OR ISON, fed to loads -- never both
   <name>.<mode>.expected            OR
   <name>.<mode>.expect-error        never both
 ```
@@ -57,6 +58,15 @@ already uses it for the golden fixture. The convention is what is new.
 A case declares **either** an output **or** a rejection, never both. Declaring
 both is itself a failure.
 
+A case whose document *can* be parsed, but must not be written back, gives its
+input as `<name>.build.ison` instead of JSON, and each implementation reads it
+with its own `loads`. That is the documented exception to "anything the reader
+can produce, the writer must accept": a reference such as `:a\u3000` parses
+whenever it is not the last token on its line, and the canonical field order
+then puts it last, where the trim would take the `\u3000`. A JSON input cannot
+express it portably, because `from_dict` builds references in some
+implementations and plain strings in others.
+
 ### `.expect-error` tokens
 
 Exception class names are not shared across seven languages, so the file holds
@@ -66,6 +76,7 @@ a neutral token and each implementation maps its own exception onto it:
 | --- | --- |
 | `INVALID_FIELD_NAME` | Field name has no unambiguous ISON encoding |
 | `INVALID_BLOCK_NAME` | Block name has no unambiguous ISON encoding |
+| `INVALID_REFERENCE` | Reference has no unambiguous ISON encoding (the message starts with `reference`) |
 
 Add a `classify(exception) -> token` shim per implementation; see
 `run_extended_parity.py` for the reference version.

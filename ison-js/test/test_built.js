@@ -34,6 +34,7 @@ function read(file) {
  */
 function classify(err) {
     const text = String(err && err.message).toLowerCase();
+    if (text.startsWith('reference')) return 'INVALID_REFERENCE';
     if (text.includes('field')) return 'INVALID_FIELD_NAME';
     if (text.includes('block')) return 'INVALID_BLOCK_NAME';
     return `UNCLASSIFIED(${err && err.name})`;
@@ -54,8 +55,22 @@ if (!fs.existsSync(BUILT)) {
 
 const names = read('cases.txt').split('\n').filter((s) => s.trim());
 
+/**
+ * The Document a case describes: data JSON through fromDict(), or, for a
+ * document that parses but must not be written back, ISON through loads().
+ */
+function build(name) {
+    const hasJson = fs.existsSync(path.join(BUILT, `${name}.build.json`));
+    const hasIson = fs.existsSync(path.join(BUILT, `${name}.build.ison`));
+    if (hasJson === hasIson) {
+        throw new Error(`${name} needs exactly one of .build.json and .build.ison`);
+    }
+    return hasIson
+        ? ISON.loads(read(`${name}.build.ison`))
+        : ISON.fromDict(JSON.parse(read(`${name}.build.json`)));
+}
+
 for (const name of names) {
-    const data = JSON.parse(read(`${name}.build.json`));
 
     for (const [mode, dump] of Object.entries(MODES)) {
         const errFile = path.join(BUILT, `${name}.${mode}.expect-error`);
@@ -70,7 +85,7 @@ for (const name of names) {
         let got = null;
         let err = null;
         try {
-            got = dump(ISON.fromDict(data));
+            got = dump(build(name));
         } catch (e) {
             err = e;
         }

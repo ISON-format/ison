@@ -10,8 +10,14 @@ null_tilde
 numeric_keys
 ordinal_keys
 quoting
+reference_whitespace
 references
 scrambled_fields
 summary
+summary_lookalike
 types
 unicode_fields
+unicode_whitespace
+number_lookalike
+integer_beyond_safe
+negative_zero

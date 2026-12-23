@@ -423,11 +423,8 @@ namespace IsonParser
             if (string.IsNullOrEmpty(s)) return "\"\"";
 
             bool needsQuote =
-                s.IndexOf(' ') >= 0 ||
-                s.IndexOf('\t') >= 0 ||
+                IsonWhitespace.AnyIn(s) ||
                 s.IndexOf('"') >= 0 ||
-                s.IndexOf('\n') >= 0 ||
-                s.IndexOf('\r') >= 0 ||
                 s.IndexOf('\\') >= 0 ||
                 s.IndexOf('|') >= 0 ||
                 s.StartsWith("#", StringComparison.Ordinal) ||
