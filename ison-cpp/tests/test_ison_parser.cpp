@@ -16,6 +16,7 @@
 #include <iostream>
 #include <cassert>
 #include <cmath>
+#include <clocale>
 
 using namespace ison;
 
@@ -1416,6 +1417,237 @@ TEST(reference_internal_whitespace_roundtrips) {
     }
 }
 
+// =============================================================================
+// Numbers: plain-decimal floats, exact big integers, Unicode digits
+// =============================================================================
+
+// Floats are written as the shortest digits that round-trip, expanded to plain
+// decimal: never an exponent, never fewer digits than the value needs.
+TEST(float_plain_decimal_format) {
+    struct Case { double value; const char* expected; };
+    const Case cases[] = {
+        {1e21, "1000000000000000000000.0"},
+        {1e20, "100000000000000000000.0"},
+        {8.95e-14, "0.0000000000000895"},
+        {1e-7, "0.0000001"},
+        {0.000001, "0.000001"},
+        {-2.5e-6, "-0.0000025"},
+        {0.1, "0.1"},
+        {0.30000000000000004, "0.30000000000000004"},
+        {3.141592653589793, "3.141592653589793"},
+        {123456789.123456789, "123456789.12345679"},
+        {1.0, "1.0"},
+        {-1.0, "-1.0"},
+        {100.0, "100.0"},
+        {0.0, "0.0"},
+        {-0.0, "-0.0"},
+        {2.5, "2.5"},
+        {-2.5, "-2.5"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        std::string got = detail::format_double(cases[i].value);
+        if (got != cases[i].expected) {
+            throw std::runtime_error("format_double gave " + got + ", expected " +
+                                     cases[i].expected);
+        }
+    }
+    ASSERT_EQ(detail::format_double(1.5e300), "15" + std::string(299, '0') + ".0");
+    ASSERT_EQ(detail::format_double(1.7976931348623157e308),
+              "17976931348623157" + std::string(292, '0') + ".0");
+    ASSERT_EQ(detail::format_double(5e-324), "0." + std::string(323, '0') + "5");
+    ASSERT_EQ(detail::format_double(INFINITY), "inf");
+    ASSERT_EQ(detail::format_double(-INFINITY), "-inf");
+    ASSERT_EQ(detail::format_double(std::nan("")), "nan");
+}
+
+// The old rendering used the stream default of 6 significant digits, so
+// 3.14159265358979 was silently written as 3.14159.
+TEST(float_no_precision_loss) {
+    Document doc = parse("table.t\nid v\n1 3.14159265358979\n2 0.1234567890123\n3 12345678.9\n");
+    std::string out = dumps(doc);
+    ASSERT(out.find("1 3.14159265358979") != std::string::npos);
+    ASSERT(out.find("2 0.1234567890123") != std::string::npos);
+    ASSERT(out.find("3 12345678.9") != std::string::npos);
+
+    // Every double survives write -> read bit for bit.
+    const double samples[] = {3.14159265358979, 1.0 / 3.0, 2.0 / 3.0, 1e-300, 1e300,
+                              123456.789012345678, 4.9e-324, 1.7976931348623157e308,
+                              0.1 + 0.2, 1e22, 1e23};
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        Document d = parse("table.t\nid v\n1 0.5\n");
+        d.blocks[0].rows[0]["v"] = Value(samples[i]);
+        Document back = parse(dumps(d));
+        double got = back.blocks[0].rows[0].at("v").as_float();
+        if (got != samples[i]) {
+            throw std::runtime_error("round trip altered " + detail::format_double(samples[i]));
+        }
+    }
+}
+
+// An exponent token is a string for every reader, so it stays one, quoted.
+TEST(float_exponent_token_stays_string) {
+    Document doc = parse("table.t\nid v\n1 1e21\n");
+    ASSERT(doc.blocks[0].rows[0].at("v").is_string());
+    ASSERT(dumps(doc).find("1 \"1e21\"") != std::string::npos);
+}
+
+// The decimal point must be '.' whatever the C locale says. Passes without
+// exercising anything where no comma-decimal locale is installed.
+TEST(float_locale_independent) {
+    const char* cur = std::setlocale(LC_NUMERIC, NULL);
+    std::string saved = cur ? cur : "C";
+    const char* names[] = {"de_DE.UTF-8", "de_DE", "German_Germany.1252", "de-DE", "fr_FR.UTF-8"};
+    bool switched = false;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]) && !switched; ++i) {
+        switched = std::setlocale(LC_NUMERIC, names[i]) != NULL;
+    }
+    std::string out, back_out;
+    bool parsed_ok = false;
+    try {
+        out = detail::format_double(0.30000000000000004);
+        Document doc = parse("table.t\nid v\n1 0.30000000000000004\n");
+        back_out = dumps(doc);
+        parsed_ok = doc.blocks[0].rows[0].at("v").as_float() == 0.30000000000000004;
+    } catch (...) {
+        std::setlocale(LC_NUMERIC, saved.c_str());
+        throw;
+    }
+    std::setlocale(LC_NUMERIC, saved.c_str());
+    ASSERT_EQ(out, "0.30000000000000004");
+    ASSERT(parsed_ok);
+    ASSERT(back_out.find("1 0.30000000000000004") != std::string::npos);
+}
+
+TEST(big_integer_exact) {
+    Document doc = parse(
+        "table.p\nid n\n"
+        "9223372036854775807 -9223372036854775808\n"
+        "9223372036854775808 -9223372036854775809\n"
+        "1234567890123456789012345 -1234567890123456789012345\n"
+        "000123456789012345678901234 12345678901234567890123456789012345678\n"
+        "00000000000000000000000012 -0000000000000000000000000\n");
+    const std::vector<Row>& rows = doc.blocks[0].rows;
+
+    // Inside int64 stays the existing Int, unchanged.
+    ASSERT(rows[0].at("id").is_int());
+    ASSERT_EQ(rows[0].at("id").as_int(), INT64_MAX);
+    ASSERT(rows[0].at("n").is_int());
+    ASSERT(rows[4].at("id").is_int());
+    ASSERT_EQ(rows[4].at("id").as_int(), 12);
+    ASSERT(rows[4].at("n").is_int());
+    ASSERT_EQ(rows[4].at("n").as_int(), 0);
+
+    // Outside it is an exact BigInt, as its normalized digits.
+    ASSERT(rows[1].at("id").is_big_int());
+    ASSERT(!rows[1].at("id").is_int());
+    ASSERT(rows[1].at("id").type() == ValueType::BigInt);
+    ASSERT_EQ(rows[1].at("id").as_big_int(), "9223372036854775808");
+    ASSERT_EQ(rows[1].at("n").as_big_int(), "-9223372036854775809");
+    ASSERT_EQ(rows[2].at("id").as_big_int(), "1234567890123456789012345");
+    ASSERT_EQ(rows[2].at("n").as_big_int(), "-1234567890123456789012345");
+    ASSERT_EQ(rows[3].at("id").as_big_int(), "123456789012345678901234");
+    ASSERT_EQ(rows[3].at("n").as_big_int(), "12345678901234567890123456789012345678");
+
+    // Wrong accessor throws, as for every other type.
+    bool threw = false;
+    try { rows[1].at("id").as_int(); } catch (const std::runtime_error&) { threw = true; }
+    ASSERT(threw);
+    threw = false;
+    try { rows[0].at("id").as_big_int(); } catch (const std::runtime_error&) { threw = true; }
+    ASSERT(threw);
+}
+
+TEST(big_integer_serializes_exactly) {
+    Document doc = parse(
+        "table.p\nid n\n"
+        "000123456789012345678901234 -9223372036854775809\n"
+        "12 7\n");
+    std::string ison = dumps(doc);
+    ASSERT(ison.find("123456789012345678901234 -9223372036854775809") != std::string::npos);
+    ASSERT(ison.find("0001") == std::string::npos);
+
+    std::string isonl = dumps_isonl(doc);
+    ASSERT(isonl.find("|123456789012345678901234 -9223372036854775809") != std::string::npos);
+
+    // Canonical sort key is the digit string, as for Int.
+    std::string canon = dumps_canonical(doc);
+    ASSERT(canon.find("12 7\n123456789012345678901234 -9223372036854775809") != std::string::npos);
+    std::string canon_isonl = dumps_canonical_isonl(doc);
+    ASSERT(canon_isonl.find("|12 7\n") != std::string::npos);
+
+    // Round trip keeps the type and the digits in every serializer.
+    Document back = loads(canon);
+    ASSERT(back.blocks[0].rows[1].at("n").is_big_int());
+    ASSERT_EQ(back.blocks[0].rows[1].at("n").as_big_int(), "-9223372036854775809");
+    Document back_isonl = loads_isonl(isonl);
+    ASSERT_EQ(back_isonl.blocks[0].rows[0].at("id").as_big_int(), "123456789012345678901234");
+
+    std::string json = doc.to_json();
+    ASSERT(json.find("\"id\": 123456789012345678901234,") != std::string::npos);
+    ASSERT(json.find("\"n\": -9223372036854775809\n") != std::string::npos);
+}
+
+TEST(big_integer_reference_stays_reference_text) {
+    Document doc = parse("table.p\nid r\n1 :1234567890123456789012345\n2 :user:1234567890123456789012345\n");
+    const std::vector<Row>& rows = doc.blocks[0].rows;
+    ASSERT(rows[0].at("r").is_reference());
+    ASSERT_EQ(rows[0].at("r").as_reference_ptr()->id, "1234567890123456789012345");
+    ASSERT(dumps(doc).find(":user:1234567890123456789012345") != std::string::npos);
+}
+
+TEST(big_integer_from_integer_string) {
+    ASSERT(Value::from_integer_string("0012").is_int());
+    ASSERT_EQ(Value::from_integer_string("-0").as_int(), 0);
+    ASSERT_EQ(Value::from_integer_string("9223372036854775807").as_int(), INT64_MAX);
+    ASSERT(Value::from_integer_string("9223372036854775808").is_big_int());
+    ASSERT_EQ(Value::from_integer_string("-9223372036854775808").as_int(), INT64_MIN);
+    ASSERT_EQ(Value::from_integer_string("-00000000000000000000009223372036854775809").as_big_int(),
+              "-9223372036854775809");
+    const char* bad[] = {"", "-", "+1", "1.5", "1e5", "12a", " 1"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        bool threw = false;
+        try { Value::from_integer_string(bad[i]); } catch (const ISONError&) { threw = true; }
+        if (!threw) throw std::runtime_error(std::string("accepted ") + bad[i]);
+    }
+}
+
+// Python's float() accepts every Unicode decimal digit (category Nd), so a
+// string made of them is quoted; other numerics (U+066B, superscripts,
+// fractions) are not digits and stay bare.
+TEST(number_lookalike_unicode_digits) {
+    ASSERT(detail::looks_like_number("\xD9\xA3\xD9\xA4"));                 // Arabic-Indic
+    ASSERT(detail::looks_like_number("\xF0\x9D\x9F\x8F\xF0\x9D\x9F\x90")); // math bold, astral
+    ASSERT(detail::looks_like_number("\xDB\xB1.\xDB\xB5"));                // extended Arabic-Indic
+    ASSERT(detail::looks_like_number("\xE0\xA5\xA7_\xE0\xA5\xA8"));        // Devanagari with _
+    ASSERT(detail::looks_like_number("-\xD9\xA3\xD9\xA4"));
+    ASSERT(detail::looks_like_number("1e\xD9\xA5"));                       // exponent digits
+    ASSERT(detail::looks_like_number("\xEF\xBC\x91\xEF\xBC\x92"));         // fullwidth
+    ASSERT(detail::looks_like_number("1\xD9\xA3"));                        // mixed scripts
+    ASSERT(detail::looks_like_number(".\xD9\xA3"));
+    ASSERT(!detail::looks_like_number("1\xD9\xAB" "5"));                   // U+066B separator
+    ASSERT(!detail::looks_like_number("\xC2\xB2"));                        // superscript two
+    ASSERT(!detail::looks_like_number("\xC2\xBD"));                        // one half
+    ASSERT(!detail::looks_like_number("\xD9\xA3_"));                       // trailing _
+    ASSERT(!detail::looks_like_number("_\xD9\xA3"));
+    ASSERT(!detail::looks_like_number("\xD9\xA3__\xD9\xA4"));
+    ASSERT(!detail::looks_like_number("1e"));
+    ASSERT(!detail::looks_like_number("\xC0\xB1"));                        // overlong '1'
+    ASSERT(!detail::looks_like_number("\xE2\x82\x81"));                    // subscript one
+    ASSERT(detail::looks_like_number("1_000"));                            // ASCII unchanged
+    ASSERT(!detail::looks_like_number("0x1F"));
+
+    // Written quoted by all four serializers, and read back as a string.
+    Document doc = parse("table.t\nid s\n1 \"\xD9\xA3\xD9\xA4\"\n2 \"\xC2\xBD\"\n");
+    std::string out = dumps(doc);
+    ASSERT(out.find("1 \"\xD9\xA3\xD9\xA4\"") != std::string::npos);
+    ASSERT(out.find("2 \xC2\xBD") != std::string::npos);
+    ASSERT(dumps_isonl(doc).find("|1 \"\xD9\xA3\xD9\xA4\"") != std::string::npos);
+    ASSERT(dumps_canonical(doc).find("1 \"\xD9\xA3\xD9\xA4\"") != std::string::npos);
+    ASSERT(dumps_canonical_isonl(doc).find("|1 \"\xD9\xA3\xD9\xA4\"") != std::string::npos);
+    Document back = parse(out);
+    ASSERT(back.blocks[0].rows[0].at("s").is_string());
+}
+
 int main() {
     std::cout << "=== ISON C++ Parser Tests ===" << std::endl;
     std::cout << "Version: " << ison::VERSION << std::endl;
@@ -1472,6 +1704,17 @@ int main() {
     RUN_TEST(unicode_whitespace_names_rejected);
     RUN_TEST(reference_edge_whitespace_rejected);
     RUN_TEST(reference_internal_whitespace_roundtrips);
+
+    // Numbers
+    RUN_TEST(float_plain_decimal_format);
+    RUN_TEST(float_no_precision_loss);
+    RUN_TEST(float_exponent_token_stays_string);
+    RUN_TEST(float_locale_independent);
+    RUN_TEST(big_integer_exact);
+    RUN_TEST(big_integer_serializes_exactly);
+    RUN_TEST(big_integer_reference_stays_reference_text);
+    RUN_TEST(big_integer_from_integer_string);
+    RUN_TEST(number_lookalike_unicode_digits);
 
     // JSON
     RUN_TEST(to_json);

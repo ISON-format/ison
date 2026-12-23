@@ -172,12 +172,14 @@ is_int(value);
 is_float(value);
 is_string(value);
 is_reference(value);
+is_big_int(value);      // integer outside int64, held exactly
 
 // Value extraction (throws on wrong type)
 bool b = as_bool(value);
 int64_t i = as_int(value);
 double d = as_float(value);
 const std::string& s = as_string(value);
+const std::string& digits = as_big_int(value);  // normalized, e.g. "-9223372036854775809"
 const Reference& r = as_reference(value);
 ```
 
