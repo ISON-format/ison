@@ -96,7 +96,7 @@ go test -v ./...
 - Zero runtime dependencies for parsers
 
 **Python:**
-- Support Python 3.9+
+- Support Python 3.10+
 - Use type hints throughout
 - Follow PEP 8 style guide
 - Use `pyproject.toml` for configuration

@@ -174,7 +174,7 @@ All packages must maintain test coverage. Current test counts:
 - Zero runtime dependencies for parsers
 
 ### Python
-- Support Python 3.9+
+- Support Python 3.10+
 - Use type hints throughout
 - Follow PEP 8 style
 - Use `pyproject.toml` (not setup.py)

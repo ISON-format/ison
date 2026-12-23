@@ -223,7 +223,7 @@ class TestCLICommands:
             pytest.skip("pyproject.toml not available")
 
         text = pyproject.read_text(encoding="utf-8")
-        # Deliberately not tomllib: CI runs Python 3.9, which predates it.
+        # Deliberately not tomllib: CI runs Python 3.10, which predates it.
         match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
         assert match, "no version in pyproject.toml"
 
