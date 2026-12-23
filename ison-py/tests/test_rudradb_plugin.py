@@ -237,6 +237,31 @@ class TestRudraDBStreaming:
             assert 'table.users|' in line
             assert '|' in line
 
+    def test_stream_round_trips_awkward_values(self, mock_db):
+        """Streamed ISONL reads back to the values stored, not to look-alikes."""
+        from ison_parser import loads_isonl
+
+        awkward = [
+            {'id': 1, 'v': '123'},
+            {'id': 2, 'v': ''},
+            {'id': 3, 'v': '1e5'},
+            {'id': 4, 'v': '#note'},
+            {'id': 5, 'v': '~'},
+            {'id': 6, 'v': ':x'},
+            {'id': 7, 'v': 'a"b'},
+            {'id': 8, 'v': 'a|b'},
+            {'id': 9, 'v': 'back\\slash'},
+            {'id': 10, 'v': 1e21},
+            {'id': 11, 'v': 0.5},
+        ]
+        mock_db.add_collection('odd', awkward)
+        lines = list(RudraDBToISON(db=mock_db).stream_collection('odd'))
+
+        doc = loads_isonl('\n'.join(lines))
+        got = {r['id']: r['v'] for r in doc['odd'].rows}
+        assert got == {r['id']: r['v'] for r in awkward}
+        assert not any('e+' in line for line in lines)
+
 
 class TestRudraDBRAG:
     """Test RAG context export."""
