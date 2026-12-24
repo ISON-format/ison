@@ -28,3 +28,8 @@ table.t|id s|27 ""
 table.t|id s|28 "true"
 table.t|id s|29 "null"
 table.t|id s|30 plain
+table.t|id s|31 "٣٤"
+table.t|id s|32 "𝟏𝟐"
+table.t|id s|33 1٫5
+table.t|id s|34 ²
+table.t|id s|35 ½

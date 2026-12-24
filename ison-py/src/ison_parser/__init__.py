@@ -32,6 +32,7 @@ import re
 import json
 import math
 from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Optional, Generator
 from pathlib import Path
@@ -218,13 +219,25 @@ def _format_number(value) -> str:
     system A sends 1.0, system B receives 1, and nothing reports it. That is
     unacceptable regardless of how convenient the collapsed form would be.
 
-    Python's str() already does this correctly, including for -0.0. The
-    function exists so that the canonical row sort key and emission share one
-    renderer: if they diverged, two implementations could order the same rows
-    differently while each emitted correct bytes for its own ordering.
+    A float is never written with an exponent. "1e+21" and "8.95e-14" are not
+    read back as numbers by any ISON reader, so a float written that way came
+    back as a string. It is written as the shortest digits that round-trip
+    (what repr() gives), expanded to plain decimal with at least one
+    fractional digit -- every port writes the same bytes. -0.0 stays "-0.0".
+
+    The function exists so that the canonical row sort key and emission share
+    one renderer: if they diverged, two implementations could order the same
+    rows differently while each emitted correct bytes for its own ordering.
     """
     if isinstance(value, bool):          # bool is an int subclass in Python
         return 'true' if value else 'false'
+    if isinstance(value, float):
+        text = repr(value)
+        if 'e' in text or 'E' in text:
+            text = format(Decimal(text), 'f')
+            if '.' not in text:
+                text += '.0'
+        return text
     return str(value)
 
 
@@ -1039,7 +1052,7 @@ class Serializer:
             if key_value is None:
                 return (1, '')  # (sort_group, value)
             # Convert key to string for ordinal comparison
-            return (0, str(key_value))
+            return (0, _format_number(key_value) if isinstance(key_value, float) else str(key_value))
 
         return sorted(block.rows, key=row_sort_key)
 

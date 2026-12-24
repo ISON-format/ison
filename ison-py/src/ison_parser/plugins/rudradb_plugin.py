@@ -37,7 +37,7 @@ Usage:
 """
 
 from typing import Any, Dict, List, Optional, Iterator, Union, Callable
-from .. import Document, Block, Reference, FieldInfo
+from .. import Document, Block, Reference, FieldInfo, ISONLSerializer
 
 __all__ = [
     'RudraDBToISON',
@@ -370,9 +370,6 @@ class RudraDBToISON:
         if not fields:
             return
 
-        header = f"table.{collection_name}"
-        fields_str = " ".join(fields)
-
         # Stream records
         offset = 0
         while True:
@@ -387,12 +384,20 @@ class RudraDBToISON:
                 break
 
             for record in records:
-                values = []
-                for field in fields:
-                    value = record.get(field)
-                    values.append(self._format_value(value, collection_name, field))
-
-                yield f"{header}|{fields_str}|{' '.join(values)}"
+                # One row through the library's own ISONL writer, so quoting,
+                # number formatting and name checks match every other export.
+                row = {
+                    field: self._convert_value(record.get(field), collection_name, field)
+                    for field in fields
+                }
+                block = Block(
+                    kind="table",
+                    name=collection_name,
+                    fields=list(fields),
+                    rows=[row],
+                    field_info=[FieldInfo(name=f) for f in fields],
+                )
+                yield ISONLSerializer.dumps(Document(blocks=[block]))
 
             offset += len(records)
             if len(records) < batch_size:
@@ -841,31 +846,6 @@ class RudraDBToISON:
             return value.decode('utf-8', errors='replace')
 
         return value
-
-    def _format_value(
-        self,
-        value: Any,
-        collection_name: str,
-        field_name: str
-    ) -> str:
-        """Format a value for ISONL output."""
-        converted = self._convert_value(value, collection_name, field_name)
-
-        if converted is None:
-            return "null"
-        if isinstance(converted, bool):
-            return "true" if converted else "false"
-        if isinstance(converted, Reference):
-            return converted.to_ison()
-        if isinstance(converted, (int, float)):
-            return str(converted)
-
-        # String - quote if needed
-        s = str(converted)
-        if ' ' in s or '\t' in s or '\n' in s or '|' in s or s in ('true', 'false', 'null'):
-            escaped = s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
-            return f'"{escaped}"'
-        return s
 
     def _get_content_fields(self, record: Dict[str, Any]) -> List[str]:
         """Get content-relevant fields for RAG context."""

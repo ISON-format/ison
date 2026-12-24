@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -256,6 +257,7 @@ namespace IsonParser
                 case double d: return FormatDouble(d);
                 case float f: return FormatDouble(f);
                 case long l: return l.ToString(CultureInfo.InvariantCulture);
+                case BigInteger big: return big.ToString(CultureInfo.InvariantCulture);
                 case int i: return i.ToString(CultureInfo.InvariantCulture);
                 case decimal m: return m.ToString(CultureInfo.InvariantCulture);
                 default: return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
@@ -328,6 +330,7 @@ namespace IsonParser
                 case Reference r: return r.ToIson();
                 case string s: return QuoteIfNeeded(s);
                 case long l: return l.ToString(CultureInfo.InvariantCulture);
+                case BigInteger big: return big.ToString(CultureInfo.InvariantCulture);
                 case int i: return i.ToString(CultureInfo.InvariantCulture);
                 case short sh: return sh.ToString(CultureInfo.InvariantCulture);
                 case byte by: return by.ToString(CultureInfo.InvariantCulture);
@@ -348,8 +351,9 @@ namespace IsonParser
         /// <summary>
         /// Format a double the way the reference implementation does, so that
         /// numeric output is byte-identical across languages: integral values
-        /// keep a trailing ".0", exponents use a lowercase 'e', and the
-        /// non-finite spellings are "inf", "-inf" and "nan".
+        /// keep a trailing ".0", the number is always written in plain decimal
+        /// (never with an exponent: 1e21 is "1000000000000000000000.0"), and
+        /// the non-finite spellings are "inf", "-inf" and "nan".
         /// </summary>
         internal static string FormatDouble(double d)
         {
@@ -364,23 +368,57 @@ namespace IsonParser
                 return "-0.0";
             }
 
-            string s = d.ToString("R", CultureInfo.InvariantCulture);
+            // "R" gives the shortest digits that round-trip, but may spell them
+            // with an exponent. Take the digits and the exponent apart and
+            // expand by hand; no digit is added, dropped or rounded.
+            string r = d.ToString("R", CultureInfo.InvariantCulture);
 
-            if (s.IndexOf('E') >= 0)
+            bool negative = r[0] == '-';
+            if (negative) r = r.Substring(1);
+
+            int exponent = 0;
+            int e = r.IndexOfAny(new[] { 'E', 'e' });
+            if (e >= 0)
             {
-                return s.Replace("E", "e");
+                exponent = int.Parse(r.Substring(e + 1), NumberStyles.AllowLeadingSign,
+                                     CultureInfo.InvariantCulture);
+                r = r.Substring(0, e);
             }
+
+            // digits = every digit of the mantissa; pointPos = where the
+            // decimal point sits, counted in digits from the left.
+            int dot = r.IndexOf('.');
+            string digits = dot < 0 ? r : r.Remove(dot, 1);
+            int pointPos = (dot < 0 ? r.Length : dot) + exponent;
+
+            int lead = 0;
+            while (lead < digits.Length - 1 && digits[lead] == '0') lead++;
+            digits = digits.Substring(lead);
+            pointPos -= lead;
+            digits = digits.TrimEnd('0');
+            if (digits.Length == 0) digits = "0";
+
+            var sb = new StringBuilder();
+            if (negative) sb.Append('-');
 
             // A double renders as a float, ".0" and all. ISON is a transport,
             // and a transport that turns a float into an integer corrupts data
             // in flight: system A sends 1.0, system B receives 1, and nothing
             // reports it.
-            if (s.IndexOf('.') < 0)
+            if (pointPos <= 0)
             {
-                s += ".0";
+                sb.Append("0.").Append('0', -pointPos).Append(digits);
+            }
+            else if (pointPos >= digits.Length)
+            {
+                sb.Append(digits).Append('0', pointPos - digits.Length).Append(".0");
+            }
+            else
+            {
+                sb.Append(digits, 0, pointPos).Append('.').Append(digits, pointPos, digits.Length - pointPos);
             }
 
-            return s;
+            return sb.ToString();
         }
 
         /// <summary>
@@ -435,7 +473,7 @@ namespace IsonParser
         ///   [sign] "nan" | "inf" | "infinity"         (any case)
         /// </code>
         /// where digits may hold single '_' separators between digits and any
-        /// Unicode decimal digit, and exponent is 'e'/'E', an optional sign and
+        /// Unicode decimal digit (including those outside the BMP), and exponent is 'e'/'E', an optional sign and
         /// digits. It includes forms no ISON reader turns into a number ("1e5",
         /// "+1", "1.", "nan", "1_000"); hex ("0x1F") is not part of it.
         /// </summary>
@@ -474,21 +512,54 @@ namespace IsonParser
             return i == s.Length;
         }
 
-        private static bool IsDecimalDigit(char c)
+        /// <summary>
+        /// Width in UTF-16 units (1 or 2) of the Unicode decimal digit (category
+        /// Nd) scalar starting at index i, or 0 when there is none. Scalars, not
+        /// chars: "\U0001D7CF" (MATHEMATICAL DOUBLE-STRUCK DIGIT ONE) is a
+        /// surrogate pair and a digit; a lone surrogate is not.
+        /// </summary>
+        private static int DecimalDigitWidth(string s, int i)
         {
-            return char.GetUnicodeCategory(c) == UnicodeCategory.DecimalDigitNumber;
+            if (i >= s.Length) return 0;
+            int width = 1;
+            if (char.IsHighSurrogate(s[i]))
+            {
+                if (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1])) return 0;
+                width = 2;
+            }
+            else if (char.IsLowSurrogate(s[i]))
+            {
+                return 0;
+            }
+            return CharUnicodeInfo.GetUnicodeCategory(s, i) == UnicodeCategory.DecimalDigitNumber
+                ? width
+                : 0;
         }
 
         /// <summary>Consumes digit ('_'? digit)* at i; false if there is no digit.</summary>
         private static bool SkipDigits(string s, ref int i)
         {
-            if (i >= s.Length || !IsDecimalDigit(s[i])) return false;
-            i++;
+            int w = DecimalDigitWidth(s, i);
+            if (w == 0) return false;
+            i += w;
             while (i < s.Length)
             {
-                if (IsDecimalDigit(s[i])) i++;
-                else if (s[i] == '_' && i + 1 < s.Length && IsDecimalDigit(s[i + 1])) i += 2;
-                else break;
+                w = DecimalDigitWidth(s, i);
+                if (w > 0)
+                {
+                    i += w;
+                    continue;
+                }
+                if (s[i] == '_')
+                {
+                    w = DecimalDigitWidth(s, i + 1);
+                    if (w > 0)
+                    {
+                        i += 1 + w;
+                        continue;
+                    }
+                }
+                break;
             }
             return true;
         }

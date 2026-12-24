@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"regexp"
 	"sort"
@@ -31,6 +32,9 @@ const (
 	TypeFloat
 	TypeString
 	TypeReference
+	// TypeBigInt is an integer outside the int64 range, held exactly as its
+	// normalized decimal digits (BigIntVal). Integers inside int64 stay TypeInt.
+	TypeBigInt
 )
 
 // Reference represents an ISON reference (e.g., :1, :user:42, :OWNS:5)
@@ -83,6 +87,7 @@ type Value struct {
 	Type      ValueType
 	BoolVal   bool
 	IntVal    int64
+	BigIntVal string // normalized decimal digits when Type == TypeBigInt
 	FloatVal  float64
 	StringVal string
 	RefVal    Reference
@@ -101,6 +106,26 @@ func Bool(v bool) Value {
 // Int creates an integer Value
 func Int(v int64) Value {
 	return Value{Type: TypeInt, IntVal: v}
+}
+
+// BigInt creates an integer Value from decimal digits of any size. The digits
+// are normalized (leading zeros stripped, "-0" becomes "0"). A value that fits
+// in int64 becomes an ordinary Int. It returns Null for text that is not an
+// integer.
+func BigInt(digits string) Value {
+	if !integerPattern.MatchString(digits) {
+		return Null()
+	}
+	if n, err := strconv.ParseInt(digits, 10, 64); err == nil {
+		return Int(n)
+	}
+	neg := strings.HasPrefix(digits, "-")
+	digits = strings.TrimPrefix(digits, "-")
+	digits = strings.TrimLeft(digits, "0")
+	if neg {
+		digits = "-" + digits
+	}
+	return Value{Type: TypeBigInt, BigIntVal: digits}
 }
 
 // Float creates a float Value
@@ -139,6 +164,18 @@ func (v Value) AsInt() (int64, bool) {
 	return 0, false
 }
 
+// AsBigInt returns the integer value exactly, for Int and BigInt alike
+func (v Value) AsBigInt() (*big.Int, bool) {
+	switch v.Type {
+	case TypeInt:
+		return big.NewInt(v.IntVal), true
+	case TypeBigInt:
+		n, ok := new(big.Int).SetString(v.BigIntVal, 10)
+		return n, ok
+	}
+	return nil, false
+}
+
 // AsFloat returns the float value
 func (v Value) AsFloat() (float64, bool) {
 	if v.Type == TypeFloat {
@@ -146,6 +183,10 @@ func (v Value) AsFloat() (float64, bool) {
 	}
 	if v.Type == TypeInt {
 		return float64(v.IntVal), true
+	}
+	if v.Type == TypeBigInt {
+		f, _ := strconv.ParseFloat(v.BigIntVal, 64)
+		return f, true
 	}
 	return 0, false
 }
@@ -177,6 +218,9 @@ func (v Value) Interface() interface{} {
 		return v.IntVal
 	case TypeFloat:
 		return v.FloatVal
+	case TypeBigInt:
+		n, _ := v.AsBigInt()
+		return n
 	case TypeString:
 		return v.StringVal
 	case TypeReference:
@@ -203,6 +247,8 @@ func (v Value) ToISON() string {
 		return "false"
 	case TypeInt:
 		return strconv.FormatInt(v.IntVal, 10)
+	case TypeBigInt:
+		return v.BigIntVal
 	case TypeFloat:
 		return formatFloat(v.FloatVal)
 	case TypeString:
@@ -487,8 +533,23 @@ func (p *Parser) parse() (*Document, error) {
 	return doc, nil
 }
 
+// isValidKind reports whether kind can start a block header. Any identifier
+// is accepted, not only table/object/meta: the kind is just a label the
+// application chooses, and a reader that dropped unknown kinds would lose
+// whole blocks without a word.
 func isValidKind(kind string) bool {
-	return kind == "table" || kind == "object" || kind == "meta"
+	return headerPartPattern.MatchString(kind)
+}
+
+// startsNewBlock reports whether a line inside a block begins the next block:
+// a lone token shaped like "kind.name". A header-shaped token that is
+// accompanied by others is ordinary row data, and a quoted one never matches
+// because the quote is not an identifier character.
+func startsNewBlock(line string) bool {
+	if !strings.Contains(line, ".") || len(strings.Fields(line)) != 1 {
+		return false
+	}
+	return looksLikeBlockHeader(line)
 }
 
 func (p *Parser) parseBlock(kind, name string) (*Block, error) {
@@ -536,11 +597,8 @@ func (p *Parser) parseBlock(kind, name string) (*Block, error) {
 		}
 
 		// New block starts
-		if strings.Contains(line, ".") && !strings.HasPrefix(line, "\"") {
-			parts := strings.SplitN(line, ".", 2)
-			if len(parts) == 2 && isValidKind(parts[0]) {
-				break
-			}
+		if startsNewBlock(line) {
+			break
 		}
 
 		// Summary separator
@@ -662,6 +720,11 @@ func tokenizeLineWithQuotes(line string) ([]string, []bool) {
 	return tokens, quoted
 }
 
+var (
+	integerPattern = regexp.MustCompile(`^-?[0-9]+$`)
+	floatPattern   = regexp.MustCompile(`^-?[0-9]+\.[0-9]+$`)
+)
+
 var refPattern = regexp.MustCompile(`^:([A-Z_]+):(.+)$|^:([a-z_][a-z0-9_]*):(.+)$|^:(.+)$`)
 
 func parseValue(token string, typeHint string) Value {
@@ -687,12 +750,17 @@ func parseValue(token string, typeHint string) Value {
 	// Type hint handling
 	switch typeHint {
 	case "int":
-		if v, err := strconv.ParseInt(token, 10, 64); err == nil {
-			return Int(v)
+		if integerPattern.MatchString(token) {
+			return BigInt(token)
 		}
 	case "float":
-		if v, err := strconv.ParseFloat(token, 64); err == nil {
-			return Float(v)
+		// Only the plain grammar (-?digits or -?digits.digits). ParseFloat alone
+		// would also take an exponent, a sign, nan/inf and hex floats, which no
+		// other reader turns into a number.
+		if integerPattern.MatchString(token) || floatPattern.MatchString(token) {
+			if v, err := strconv.ParseFloat(token, 64); err == nil {
+				return Float(v)
+			}
 		}
 	case "bool":
 		if token == "true" || token == "1" {
@@ -710,15 +778,17 @@ func parseValue(token string, typeHint string) Value {
 		return String(token)
 	}
 
-	// Auto-inference
-	// Try integer
-	if v, err := strconv.ParseInt(token, 10, 64); err == nil {
-		return Int(v)
+	// Auto-inference, by the same patterns every ISON reader uses. No reader
+	// takes an exponent, a leading '+', a bare '.5' or '1.', or nan/inf, so
+	// those stay strings (and are quoted on output, see looksLikeNumber).
+	// An integer outside int64 is read exactly rather than as a float.
+	if integerPattern.MatchString(token) {
+		return BigInt(token)
 	}
-
-	// Try float
-	if v, err := strconv.ParseFloat(token, 64); err == nil {
-		return Float(v)
+	if floatPattern.MatchString(token) {
+		if v, err := strconv.ParseFloat(token, 64); err == nil {
+			return Float(v)
+		}
 	}
 
 	// Default to string
@@ -1091,6 +1161,8 @@ func valueToString(v Value) string {
 		return "false"
 	case TypeInt:
 		return strconv.FormatInt(v.IntVal, 10)
+	case TypeBigInt:
+		return v.BigIntVal
 	case TypeFloat:
 		return formatFloat(v.FloatVal)
 	case TypeString:
@@ -1191,6 +1263,73 @@ func looksLikeBlockHeader(s string) bool {
 	return headerPartPattern.MatchString(parts[0]) && headerPartPattern.MatchString(parts[1])
 }
 
+// looksLikeNumber reports whether Python's float(s) would accept s, which is
+// the rule every port follows for quoting a string that could be taken for a
+// number: an optional sign, then nan/inf/infinity in any case, or digits with
+// single '_' between digits, an optional '.' and fraction, and an optional
+// exponent ("1e5", "+1", "1.", ".5", "1_000", "8.95E-14"). A digit is any
+// Unicode decimal digit (category Nd), but not other numerics ("²", "½") or
+// the Arabic decimal separator U+066B. Hex ("0x1F") is not a number here,
+// though strconv.ParseFloat accepts it.
+func looksLikeNumber(s string) bool {
+	r := []rune(s)
+	i := 0
+	if i < len(r) && (r[i] == '+' || r[i] == '-') {
+		i++
+	}
+	rest := r[i:]
+	if len(rest) == 0 {
+		return false
+	}
+	switch strings.ToLower(string(rest)) {
+	case "nan", "inf", "infinity":
+		return true
+	}
+
+	// digits consumes digit ('_'? digit)* from pos and returns the new
+	// position, or pos if there was no digit.
+	digits := func(pos int) int {
+		if pos >= len(rest) || !unicode.Is(unicode.Nd, rest[pos]) {
+			return pos
+		}
+		pos++
+		for pos < len(rest) {
+			if unicode.Is(unicode.Nd, rest[pos]) {
+				pos++
+			} else if rest[pos] == '_' && pos+1 < len(rest) && unicode.Is(unicode.Nd, rest[pos+1]) {
+				pos += 2
+			} else {
+				break
+			}
+		}
+		return pos
+	}
+
+	p := digits(0)
+	intDigits := p > 0
+	fracDigits := false
+	if p < len(rest) && rest[p] == '.' {
+		q := digits(p + 1)
+		fracDigits = q > p+1
+		p = q
+	}
+	if !intDigits && !fracDigits {
+		return false
+	}
+	if p < len(rest) && (rest[p] == 'e' || rest[p] == 'E') {
+		p++
+		if p < len(rest) && (rest[p] == '+' || rest[p] == '-') {
+			p++
+		}
+		q := digits(p)
+		if q == p {
+			return false
+		}
+		p = q
+	}
+	return p == len(rest)
+}
+
 // looksLikeSummarySeparator reports whether s would be read as the "---"
 // summary separator when emitted unquoted as the first token on a line. This
 // reader takes only a line that is exactly "---", but ison-py, ison-js,
@@ -1244,9 +1383,7 @@ func quoteISONIfNeeded(s string) string {
 		looksLikeSummarySeparator(s)
 	if !needsQuote {
 		// Number-like strings must stay strings after re-parsing
-		if _, err := strconv.ParseFloat(s, 64); err == nil {
-			needsQuote = true
-		}
+		needsQuote = looksLikeNumber(s)
 	}
 	if !needsQuote {
 		return s
@@ -1548,9 +1685,7 @@ func quoteISONLIfNeeded(s string) string {
 		strings.HasPrefix(s, "#")
 	if !needsQuote {
 		// Number-like strings must stay strings after re-parsing
-		if _, err := strconv.ParseFloat(s, 64); err == nil {
-			needsQuote = true
-		}
+		needsQuote = looksLikeNumber(s)
 	}
 	if !needsQuote {
 		return s
@@ -2311,6 +2446,8 @@ func interfaceToValue(v interface{}) Value {
 		return Int(int64(val))
 	case int64:
 		return Int(val)
+	case *big.Int:
+		return BigInt(val.String())
 	case string:
 		return String(val)
 	default:

@@ -520,11 +520,35 @@
         if (Object.is(value, -0)) {
             return '-0.0';
         }
-        const s = String(value);
-        if (isFloat && !/[.eE]/.test(s)) {
+        const s = expandExponent(String(value));
+        if (isFloat && !s.includes('.')) {
             return s + '.0';
         }
         return s;
+    }
+
+    // Expand an exponent form ('1e+21', '8.95e-14') to plain decimal. No ISON
+    // reader takes an exponent as a number, so a float written that way came
+    // back as a string. String(number) already gives the shortest digits that
+    // round-trip; this only moves the decimal point, so every port writes the
+    // same bytes (ison-py does the same with repr()).
+    function expandExponent(s) {
+        const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+        if (!m) {
+            return s;
+        }
+        const sign = m[1];
+        const intPart = m[2];
+        const frac = m[3] || '';
+        const digits = intPart + frac;
+        const point = intPart.length + parseInt(m[4], 10);
+        if (point <= 0) {
+            return `${sign}0.${'0'.repeat(-point)}${digits}`;
+        }
+        if (point >= digits.length) {
+            return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
+        }
+        return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
     }
 
     // =============================================================================

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 
@@ -47,6 +48,9 @@ namespace IsonParser
                     return;
                 case long l:
                     sb.Append(l.ToString(CultureInfo.InvariantCulture));
+                    return;
+                case BigInteger big:
+                    sb.Append(big.ToString(CultureInfo.InvariantCulture));
                     return;
                 case int i:
                     sb.Append(i.ToString(CultureInfo.InvariantCulture));
@@ -223,7 +227,15 @@ namespace IsonParser
                 case JsonValueKind.String:
                     return element.GetString();
                 case JsonValueKind.Number:
-                    return element.TryGetInt64(out long l) ? l : (object)element.GetDouble();
+                    if (element.TryGetInt64(out long l)) return l;
+                    string raw = element.GetRawText();
+                    if (raw.IndexOfAny(new[] { '.', 'e', 'E' }) < 0)
+                    {
+                        // An integer outside Int64: keep it exact.
+                        return BigInteger.Parse(raw, NumberStyles.AllowLeadingSign,
+                                                CultureInfo.InvariantCulture);
+                    }
+                    return element.GetDouble();
                 case JsonValueKind.True:
                     return true;
                 case JsonValueKind.False:

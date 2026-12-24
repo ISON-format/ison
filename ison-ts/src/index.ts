@@ -398,11 +398,30 @@ export function formatNumber(value: number, isFloat = false): string {
   if (Object.is(value, -0)) {
     return "-0.0";
   }
-  const s = value.toString();
-  if (isFloat && !/[.eE]/.test(s)) {
+  const s = expandExponent(value.toString());
+  if (isFloat && !s.includes(".")) {
     return s + ".0";
   }
   return s;
+}
+
+/**
+ * Expand an exponent form ("1e+21", "8.95e-14") to plain decimal.
+ *
+ * No ISON reader takes an exponent as a number, so a float written that way
+ * came back as a string. Number.prototype.toString already gives the shortest
+ * digits that round-trip; this only moves the decimal point, so every port
+ * writes the same bytes (ison-py does the same with repr()).
+ */
+function expandExponent(s: string): string {
+  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  if (!m) return s;
+  const [, sign, intPart, frac = "", exp] = m;
+  const digits = intPart + frac;
+  const point = intPart.length + parseInt(exp, 10);
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${sign}${digits}${"0".repeat(point - digits.length)}`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 /**
@@ -710,7 +729,8 @@ class Parser {
       if (tokens.length === 0) {
         continue; // line held nothing but an inline comment
       }
-      checkExtraTokens(tokens, block.fields.length, this.line);
+      // readLine() has already moved past the row, so the row is the line before
+      checkExtraTokens(tokens, block.fields.length, this.line - 1);
 
       const row: Row = {};
       for (let i = 0; i < block.fields.length; i++) {

@@ -21,3 +21,8 @@ unicode_whitespace
 number_lookalike
 integer_beyond_safe
 negative_zero
+float_plain_decimal
+integer_beyond_int64
+custom_kind
+float_syntax
+float_shortest

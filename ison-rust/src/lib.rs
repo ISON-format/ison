@@ -142,9 +142,74 @@ pub enum Value {
     Float(f64),
     String(String),
     Reference(Reference),
+    /// An integer outside the `i64` range, held exactly as its normalized
+    /// decimal digits: an optional leading `-`, no leading zeros, never zero.
+    /// Build one with [`Value::big_int`], which normalizes. It is `Int`'s
+    /// partner, not a string: the reader produces it for any integer token
+    /// that does not fit `i64`, and every serializer writes the digits bare.
+    ///
+    /// With the `serde` feature it serializes as a JSON *string* of digits
+    /// (see the changelog) and is never produced when deserializing.
+    #[cfg_attr(feature = "serde", serde(skip_deserializing))]
+    BigInt(String),
+}
+
+/// Whether `token` is exactly `-?[0-9]+` (ASCII digits only).
+fn is_integer_token(token: &str) -> bool {
+    let digits = token.strip_prefix('-').unwrap_or(token);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `token` is exactly `-?[0-9]+\.[0-9]+` (ASCII digits only).
+fn is_float_token(token: &str) -> bool {
+    let body = token.strip_prefix('-').unwrap_or(token);
+    match body.split_once('.') {
+        Some((int, frac)) => {
+            !int.is_empty()
+                && !frac.is_empty()
+                && int.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// Normalize an integer token matching `-?[0-9]+` to the digits ISON writes:
+/// leading zeros stripped, and a zero (including `-0`, `000`) is `0`.
+/// Returns `None` if `token` is not an integer token.
+fn normalize_integer_digits(token: &str) -> Option<String> {
+    if !is_integer_token(token) {
+        return None;
+    }
+    let (negative, digits) = match token.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, token),
+    };
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Some("0".to_string());
+    }
+    Some(if negative {
+        format!("-{}", trimmed)
+    } else {
+        trimmed.to_string()
+    })
 }
 
 impl Value {
+    /// Build an exact integer from a `-?[0-9]+` token of any length.
+    ///
+    /// A value that fits `i64` becomes [`Value::Int`]; anything wider becomes
+    /// [`Value::BigInt`] holding its normalized digits. Returns `None` if
+    /// `digits` is not an integer token.
+    pub fn big_int(digits: &str) -> Option<Value> {
+        let normalized = normalize_integer_digits(digits)?;
+        Some(match normalized.parse::<i64>() {
+            Ok(i) => Value::Int(i),
+            Err(_) => Value::BigInt(normalized),
+        })
+    }
+
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
     }
@@ -159,6 +224,11 @@ impl Value {
 
     pub fn is_float(&self) -> bool {
         matches!(self, Value::Float(_))
+    }
+
+    /// Whether this is an integer too wide for `i64`
+    pub fn is_big_int(&self) -> bool {
+        matches!(self, Value::BigInt(_))
     }
 
     pub fn is_string(&self) -> bool {
@@ -187,6 +257,15 @@ impl Value {
         match self {
             Value::Float(f) => Some(*f),
             Value::Int(i) => Some(*i as f64),
+            Value::BigInt(s) => s.parse::<f64>().ok(),
+            _ => None,
+        }
+    }
+
+    /// The normalized digits of an integer outside the `i64` range
+    pub fn as_big_int(&self) -> Option<&str> {
+        match self {
+            Value::BigInt(s) => Some(s),
             _ => None,
         }
     }
@@ -213,6 +292,7 @@ impl fmt::Display for Value {
             Value::Bool(b) => write!(f, "{}", b),
             Value::Int(i) => write!(f, "{}", i),
             Value::Float(fl) => write!(f, "{}", fl),
+            Value::BigInt(s) => write!(f, "{}", s),
             Value::String(s) => write!(f, "{}", s),
             Value::Reference(r) => write!(f, "{}", r),
         }
@@ -631,14 +711,24 @@ impl<'a> Parser<'a> {
             return self.parse_reference(token);
         }
 
-        // Integer
-        if let Ok(i) = token.parse::<i64>() {
-            return Ok(Value::Int(i));
+        // Integer: exactly `-?[0-9]+`. Rust's own parsers are wider than that
+        // (`+1`, `inf`, `nan`, `.5`, `1.`, `1e5`), and ison-py reads all of
+        // those as strings, so the shape is checked first. An integer outside
+        // i64 stays exact as a BigInt rather than falling through to f64.
+        if is_integer_token(token) {
+            if let Ok(i) = token.parse::<i64>() {
+                return Ok(Value::Int(i));
+            }
+            if let Some(digits) = normalize_integer_digits(token) {
+                return Ok(Value::BigInt(digits));
+            }
         }
 
-        // Float
-        if let Ok(f) = token.parse::<f64>() {
-            return Ok(Value::Float(f));
+        // Float: exactly `-?[0-9]+\.[0-9]+`. No exponent is ever read.
+        if is_float_token(token) {
+            if let Ok(f) = token.parse::<f64>() {
+                return Ok(Value::Float(f));
+            }
         }
 
         // String
@@ -807,36 +897,127 @@ fn looks_like_summary_separator(s: &str) -> bool {
 /// Whether a bare string would be taken for a number by some reader, and so
 /// must be quoted. This follows the grammar of Python's `float()`, which is
 /// what the reference implementation (ison-py) quotes on, so every writer
-/// emits the same bytes: an optional sign, digits with an optional `.` and
-/// exponent, or `nan` / `inf` / `infinity` in any case, where digits may hold
-/// single `_` separators between digits (`1_000`).
+/// emits the same bytes:
 ///
-/// Rust's own `f64` parser accepts everything in that grammar except the
-/// `_` separators, so it does the work once they are checked and removed. One
-/// known gap: Python also accepts non-ASCII decimal digits (`"\u{663}"`),
-/// which this does not, as the standard library has no digit category.
+/// ```text
+/// number   = sign? ( "nan" | "inf" | "infinity" | decimal )   (any case)
+/// decimal  = ( digits ( "." digits? )? | "." digits ) exponent?
+/// exponent = [eE] sign? digits
+/// digits   = digit ( "_"? digit )*
+/// ```
+///
+/// A digit is any Unicode decimal digit (category Nd), as in Python: `٣٤`
+/// (Arabic-Indic) and `𝟏𝟐` (mathematical bold) are numbers. Other numerics
+/// -- `²`, `½`, the Arabic decimal separator `٫` -- are not. `_` may only sit
+/// between two digits, so `1__0`, `_1` and `1_` stay bare.
 fn looks_like_number(s: &str) -> bool {
-    if s.parse::<f64>().is_ok() {
-        return true;
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    if matches!(chars.first(), Some('+') | Some('-')) {
+        i = 1;
     }
-    if !s.contains('_') {
+    let rest = &chars[i..];
+    if rest.is_empty() {
         return false;
     }
-    let bytes = s.as_bytes();
-    let mut stripped = String::with_capacity(s.len());
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'_' {
-            let between_digits = i > 0
-                && bytes[i - 1].is_ascii_digit()
-                && bytes.get(i + 1).map_or(false, |n| n.is_ascii_digit());
-            if !between_digits {
-                return false;
-            }
-        } else {
-            stripped.push(b as char);
+    if rest.len() <= 8 && rest.iter().all(|c| c.is_ascii_alphabetic()) {
+        let word: String = rest.iter().map(|c| c.to_ascii_lowercase()).collect();
+        if word == "nan" || word == "inf" || word == "infinity" {
+            return true;
         }
     }
-    stripped.parse::<f64>().is_ok()
+
+    // Mantissa: digits, then optionally "." and more digits (either side may
+    // be empty, but not both).
+    let int_len = scan_digits(rest);
+    let mut pos = int_len;
+    let mut frac_len = 0;
+    if rest.get(pos) == Some(&'.') {
+        pos += 1;
+        frac_len = scan_digits(&rest[pos..]);
+        pos += frac_len;
+    }
+    if int_len == 0 && frac_len == 0 {
+        return false;
+    }
+
+    // Optional exponent.
+    if matches!(rest.get(pos), Some('e') | Some('E')) {
+        pos += 1;
+        if matches!(rest.get(pos), Some('+') | Some('-')) {
+            pos += 1;
+        }
+        let exp_len = scan_digits(&rest[pos..]);
+        if exp_len == 0 {
+            return false;
+        }
+        pos += exp_len;
+    }
+    pos == rest.len()
+}
+
+/// Length of the longest prefix of `chars` that is `digit ( "_"? digit )*`
+/// (0 if it does not start with a digit). A trailing `_` is not consumed, so
+/// the caller sees it as unmatched input.
+fn scan_digits(chars: &[char]) -> usize {
+    if !matches!(chars.first(), Some(&c) if is_decimal_digit(c)) {
+        return 0;
+    }
+    let mut n = 1;
+    loop {
+        match chars.get(n) {
+            Some(&c) if is_decimal_digit(c) => n += 1,
+            Some('_') if matches!(chars.get(n + 1), Some(&c) if is_decimal_digit(c)) => n += 2,
+            _ => return n,
+        }
+    }
+}
+
+/// Unicode decimal digits (general category Nd), as sorted inclusive
+/// `(first, last)` code point ranges, generated from Python 3.12's
+/// `unicodedata` (Unicode 15.0.0): every code point with category `Nd`,
+/// merged into contiguous runs. Nd comes in blocks of ten (a few of fifty,
+/// the mathematical digits). The standard library has no Nd class, and
+/// `char::is_numeric` is too broad: it also admits `²`, `½` and `Ⅷ`, which
+/// Python's `float()` rejects.
+///
+/// Regenerate by merging every `c` with `unicodedata.category(chr(c)) == "Nd"`
+/// into contiguous `(hex(first), hex(last))` runs.
+const DECIMAL_DIGIT_RANGES: &[(u32, u32)] = &[
+    (0x30, 0x39), (0x660, 0x669), (0x6F0, 0x6F9), (0x7C0, 0x7C9), (0x966, 0x96F),
+    (0x9E6, 0x9EF), (0xA66, 0xA6F), (0xAE6, 0xAEF), (0xB66, 0xB6F), (0xBE6, 0xBEF),
+    (0xC66, 0xC6F), (0xCE6, 0xCEF), (0xD66, 0xD6F), (0xDE6, 0xDEF), (0xE50, 0xE59),
+    (0xED0, 0xED9), (0xF20, 0xF29), (0x1040, 0x1049), (0x1090, 0x1099), (0x17E0, 0x17E9),
+    (0x1810, 0x1819), (0x1946, 0x194F), (0x19D0, 0x19D9), (0x1A80, 0x1A89), (0x1A90, 0x1A99),
+    (0x1B50, 0x1B59), (0x1BB0, 0x1BB9), (0x1C40, 0x1C49), (0x1C50, 0x1C59), (0xA620, 0xA629),
+    (0xA8D0, 0xA8D9), (0xA900, 0xA909), (0xA9D0, 0xA9D9), (0xA9F0, 0xA9F9), (0xAA50, 0xAA59),
+    (0xABF0, 0xABF9), (0xFF10, 0xFF19), (0x104A0, 0x104A9), (0x10D30, 0x10D39),
+    (0x11066, 0x1106F), (0x110F0, 0x110F9), (0x11136, 0x1113F), (0x111D0, 0x111D9),
+    (0x112F0, 0x112F9), (0x11450, 0x11459), (0x114D0, 0x114D9), (0x11650, 0x11659),
+    (0x116C0, 0x116C9), (0x11730, 0x11739), (0x118E0, 0x118E9), (0x11950, 0x11959),
+    (0x11C50, 0x11C59), (0x11D50, 0x11D59), (0x11DA0, 0x11DA9), (0x11F50, 0x11F59),
+    (0x16A60, 0x16A69), (0x16AC0, 0x16AC9), (0x16B50, 0x16B59), (0x1D7CE, 0x1D7FF),
+    (0x1E140, 0x1E149), (0x1E2F0, 0x1E2F9), (0x1E4F0, 0x1E4F9), (0x1E950, 0x1E959),
+    (0x1FBF0, 0x1FBF9),
+];
+
+/// Whether `c` is a Unicode decimal digit (category Nd).
+fn is_decimal_digit(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_digit();
+    }
+    let cp = c as u32;
+    DECIMAL_DIGIT_RANGES
+        .binary_search_by(|&(lo, hi)| {
+            if cp < lo {
+                std::cmp::Ordering::Greater
+            } else if cp > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 /// Whether some ISON reader treats `c` as whitespace.
@@ -962,6 +1143,7 @@ impl Serializer {
             Value::Null => "null".to_string(),
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Int(i) => i.to_string(),
+            Value::BigInt(s) => s.clone(),
             Value::Float(f) => format_float(*f),
             Value::Reference(r) => r.to_ison(),
             Value::String(s) => self.serialize_string(s),
@@ -1245,6 +1427,7 @@ impl CanonicalSerializer {
             Value::Null => "null".to_string(),
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Int(i) => i.to_string(),
+            Value::BigInt(s) => s.clone(),
             Value::Float(f) => format_float(*f),
             Value::Reference(r) => r.to_ison(),
             Value::String(s) => self.serialize_string_canonical(s),
@@ -1337,6 +1520,7 @@ impl CanonicalSerializer {
             Value::Null => String::new(), // Should not be used due to null check
             Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
             Value::Int(i) => i.to_string(),
+            Value::BigInt(s) => s.clone(),
             Value::Float(f) => format_float(*f),
             Value::Reference(r) => r.to_ison(),
             Value::String(s) => s.clone(),
@@ -1500,6 +1684,7 @@ fn isonl_serialize_value(value: &Value) -> String {
         Value::Null => "null".to_string(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Int(i) => i.to_string(),
+        Value::BigInt(s) => s.clone(),
         Value::Float(f) => format_float(*f),
         Value::Reference(r) => r.to_ison(),
         Value::String(s) => isonl_quote_if_needed(s),
@@ -1521,7 +1706,7 @@ fn format_float(f: f64) -> String {
     if f == 0.0 && f.is_sign_negative() {
         return "-0.0".to_string();
     }
-    let s = f.to_string();
+    let s = if f.is_finite() { shortest_plain_decimal(f) } else { f.to_string() };
     // A float renders as a float. `to_string` drops the ".0" from an integral
     // value, so 1.0 came out as "1" and was read back as the integer 1 --
     // corrupting the value in transport, silently, between two systems that
@@ -1530,6 +1715,46 @@ fn format_float(f: f64) -> String {
         return format!("{}.0", s);
     }
     s
+}
+
+/// The shortest digits that round-trip `f`, in plain decimal (no exponent).
+///
+/// Rust's `Display` already gives the shortest digits, but where two shortest
+/// candidates are equally close to the exact value it takes the upper one:
+/// 1469697441709070.25 is written `...070.3`, where Python's `repr` and
+/// JavaScript's `toString` write `...070.2` (round half to even). The other
+/// ports follow those, so ties are resolved the same way here: if the
+/// correctly rounded value with the same number of digits still round-trips,
+/// it is the one used.
+fn shortest_plain_decimal(f: f64) -> String {
+    let sci = format!("{:e}", f);
+    let digits = sci.split('e').next().unwrap_or("").chars().filter(|c| c.is_ascii_digit()).count();
+    let rounded = format!("{:.*e}", digits.saturating_sub(1), f);
+    let chosen = if rounded.parse::<f64>() == Ok(f) { rounded } else { sci };
+    expand_exponent(&chosen)
+}
+
+/// Expand `d.ddde<exp>` to plain decimal, moving only the decimal point.
+fn expand_exponent(s: &str) -> String {
+    let (mantissa, exp) = match s.split_once('e') {
+        Some(parts) => parts,
+        None => return s.to_string(),
+    };
+    let exp: i64 = exp.parse().unwrap_or(0);
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", mantissa),
+    };
+    let (int_part, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{}{}", int_part, frac);
+    let point = int_part.len() as i64 + exp;
+    if point <= 0 {
+        format!("{}0.{}{}", sign, "0".repeat((-point) as usize), digits)
+    } else if point as usize >= digits.len() {
+        format!("{}{}{}", sign, digits, "0".repeat(point as usize - digits.len()))
+    } else {
+        format!("{}{}.{}", sign, &digits[..point as usize], &digits[point as usize..])
+    }
 }
 
 /// Characters a block kind or name may not contain, plus the two more that a
@@ -2101,6 +2326,9 @@ pub fn json_to_ison_with_options(json_text: &str, opts: JsonToIsonOptions) -> Re
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     Value::Int(i)
+                } else if let Some(u) = n.as_u64() {
+                    // Above i64::MAX but within u64: still exact.
+                    Value::BigInt(u.to_string())
                 } else if let Some(f) = n.as_f64() {
                     Value::Float(f)
                 } else {
@@ -2479,6 +2707,9 @@ pub fn json_to_document(json_text: &str) -> Result<Document> {
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     Value::Int(i)
+                } else if let Some(u) = n.as_u64() {
+                    // Above i64::MAX but within u64: still exact.
+                    Value::BigInt(u.to_string())
                 } else if let Some(f) = n.as_f64() {
                     Value::Float(f)
                 } else {
@@ -2760,6 +2991,7 @@ id name email
         assert_eq!(VERSION, "1.0.2");
     }
 
+    #[cfg(feature = "serde")]
     #[test]
     fn test_json_to_ison() {
         let json = r#"{
@@ -2778,6 +3010,7 @@ id name email
         assert_eq!(users.len(), 2);
     }
 
+    #[cfg(feature = "serde")]
     #[test]
     fn test_ison_to_json() {
         let ison = r#"table.users
@@ -3827,5 +4060,225 @@ id name email
             let out = dumps(&doc, false).unwrap();
             assert!(out.ends_with(&format!("1 {s}")), "{s:?} written as {out:?}");
         }
+    }
+
+    #[test]
+    fn test_number_lookalikes_accept_unicode_decimal_digits() {
+        // Category Nd, as Python's float() accepts them.
+        for s in [
+            "\u{663}\u{664}",           // Arabic-Indic
+            "\u{1D7CF}\u{1D7D0}",       // astral mathematical bold
+            "\u{FF11}\u{FF12}",         // fullwidth
+            "-\u{663}.\u{664}",
+            "\u{663}.\u{664}e\u{665}",
+            "1\u{663}",                  // mixed scripts
+            "\u{663}_\u{664}",          // separator between Nd digits
+            "1e\u{663}_\u{664}",        // in the exponent
+            "\u{966}.",                  // Devanagari zero
+        ] {
+            assert!(looks_like_number(s), "{s:?} should be quoted");
+            let doc = parse(&format!("table.t\nid s\n1 \"{s}\"")).unwrap();
+            let out = dumps(&doc, false).unwrap();
+            assert!(out.ends_with(&format!("1 \"{s}\"")), "{s:?} written as {out:?}");
+        }
+        // Other numerics, separators and malformed runs stay bare.
+        for s in [
+            "1\u{66B}5", // Arabic decimal separator (Po)
+            "\u{B2}",    // superscript two (No)
+            "\u{BD}",    // vulgar fraction (No)
+            "\u{2167}",  // roman numeral eight (Nl)
+            "\u{663}__\u{664}",
+            "_\u{663}",
+            "\u{663}_",
+            "\u{663}e",
+            "\u{663}.\u{664}.\u{665}",
+        ] {
+            assert!(!looks_like_number(s), "{s:?} should stay bare");
+        }
+    }
+
+    #[test]
+    fn test_decimal_digit_table_is_sorted_and_disjoint() {
+        for w in DECIMAL_DIGIT_RANGES.windows(2) {
+            assert!(w[0].0 <= w[0].1 && w[0].1 < w[1].0, "{:?} {:?}", w[0], w[1]);
+        }
+        assert_eq!(DECIMAL_DIGIT_RANGES.len(), 64);
+        assert!(is_decimal_digit('0') && is_decimal_digit('9'));
+        assert!(is_decimal_digit('\u{1FBF9}')); // last Nd in Unicode 15
+        assert!(!is_decimal_digit('a') && !is_decimal_digit('\u{65F}') && !is_decimal_digit('\u{66A}'));
+    }
+
+    #[test]
+    fn test_integer_beyond_i64_is_read_exactly() {
+        let doc = parse(
+            "table.p\nid n\n9223372036854775807 -9223372036854775808\n9223372036854775808 -9223372036854775809\n\
+             000123456789012345678901234 00000000000000000000000012\n",
+        )
+        .unwrap();
+        let rows = &doc.get("p").unwrap().rows;
+        assert_eq!(rows[0]["id"], Value::Int(i64::MAX));
+        assert_eq!(rows[0]["n"], Value::Int(i64::MIN));
+        assert_eq!(rows[1]["id"], Value::BigInt("9223372036854775808".into()));
+        assert_eq!(rows[1]["n"], Value::BigInt("-9223372036854775809".into()));
+        assert_eq!(rows[2]["id"], Value::BigInt("123456789012345678901234".into()));
+        assert_eq!(rows[2]["n"], Value::Int(12));
+        assert!(rows[1]["id"].is_big_int());
+        assert_eq!(rows[1]["id"].as_big_int(), Some("9223372036854775808"));
+        assert_eq!(rows[1]["id"].to_string(), "9223372036854775808");
+        assert_eq!(rows[1]["id"].as_int(), None);
+
+        // Written as its normalized digits by all four serializers.
+        let out = dumps(&doc, false).unwrap();
+        assert!(out.contains("9223372036854775808 -9223372036854775809"), "{out}");
+        assert!(out.contains("123456789012345678901234"), "{out}");
+        for text in [
+            dumps_canonical(&doc).unwrap(),
+            dumps_isonl(&doc).unwrap(),
+            dumps_canonical_isonl(&doc).unwrap(),
+        ] {
+            assert!(text.contains("-9223372036854775809"), "{text}");
+            assert!(!text.contains("e+") && !text.contains('"'), "{text}");
+        }
+        // Round trip is stable and stays a BigInt.
+        let back = parse(&out).unwrap();
+        assert_eq!(back.get("p").unwrap().rows[1]["id"], rows[1]["id"]);
+    }
+
+    #[test]
+    fn test_big_int_constructor_normalizes() {
+        assert_eq!(Value::big_int("000"), Some(Value::Int(0)));
+        assert_eq!(Value::big_int("-0000000000000000000000"), Some(Value::Int(0)));
+        assert_eq!(Value::big_int("-00012"), Some(Value::Int(-12)));
+        assert_eq!(
+            Value::big_int("0001234567890123456789012345"),
+            Some(Value::BigInt("1234567890123456789012345".into()))
+        );
+        assert_eq!(Value::big_int("+1"), None);
+        assert_eq!(Value::big_int("1e5"), None);
+        assert_eq!(Value::big_int(""), None);
+        assert_eq!(Value::big_int("-"), None);
+        assert_eq!(Value::BigInt("1000000000000000000000".into()).as_float(), Some(1e21));
+    }
+
+    #[test]
+    fn test_reference_beyond_i64_stays_exact() {
+        let doc = parse("table.p\nid r\n1 :1234567890123456789012345\n2 :user:1234567890123456789012345").unwrap();
+        let rows = &doc.get("p").unwrap().rows;
+        assert_eq!(
+            rows[0]["r"].as_reference().unwrap().to_ison(),
+            ":1234567890123456789012345"
+        );
+        assert_eq!(
+            rows[1]["r"].as_reference().unwrap().to_ison(),
+            ":user:1234567890123456789012345"
+        );
+    }
+
+    #[test]
+    fn test_reader_takes_only_plain_integer_and_decimal_tokens() {
+        // ison-py: INTEGER `^-?[0-9]+$`, FLOAT `^-?[0-9]+\.[0-9]+$`; all else a string.
+        let doc = parse(
+            "table.t\nv\n1e21\n8.95e-14\n+1\n1.\n.5\ninf\nnan\n-Infinity\n1_000\n\u{663}\u{664}\n-0\n-0.0\n7.50\n",
+        )
+        .unwrap();
+        let v: Vec<&Value> = doc.get("t").unwrap().rows.iter().map(|r| &r["v"]).collect();
+        let s = |t: &str| Value::String(t.to_string());
+        assert_eq!(v[0], &s("1e21"));
+        assert_eq!(v[1], &s("8.95e-14"));
+        assert_eq!(v[2], &s("+1"));
+        assert_eq!(v[3], &s("1."));
+        assert_eq!(v[4], &s(".5"));
+        assert_eq!(v[5], &s("inf"));
+        assert_eq!(v[6], &s("nan"));
+        assert_eq!(v[7], &s("-Infinity"));
+        assert_eq!(v[8], &s("1_000"));
+        assert_eq!(v[9], &s("\u{663}\u{664}"));
+        assert_eq!(v[10], &Value::Int(0));
+        assert!(matches!(v[11], Value::Float(f) if *f == 0.0 && f.is_sign_negative()));
+        assert_eq!(v[12], &Value::Float(7.5));
+        // And a string spelled like an exponent is written quoted, so it stays one.
+        let out = dumps(&doc, false).unwrap();
+        assert!(out.contains("\"1e21\""), "{out}");
+    }
+
+    #[test]
+    fn test_floats_are_written_in_plain_decimal() {
+        for (f, want) in [
+            (1e21, "1000000000000000000000.0"),
+            (1e20, "100000000000000000000.0"),
+            (8.95e-14, "0.0000000000000895"),
+            (-2.5e-6, "-0.0000025"),
+            (1e-7, "0.0000001"),
+            (-0.0, "-0.0"),
+            (0.0, "0.0"),
+            (1.0, "1.0"),
+            (-3.0, "-3.0"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (123456789.123456789, "123456789.12345679"),
+            (f64::MAX, &format!("{}.0", "17976931348623157".to_string() + &"0".repeat(292))),
+        ] {
+            let got = format_float(f);
+            assert_eq!(got, want, "{f:e}");
+            assert!(!got.contains(['e', 'E']), "{got}");
+        }
+        let tiny = format_float(5e-324);
+        assert!(tiny.starts_with("0.") && tiny.ends_with('5') && !tiny.contains('e'));
+        // Read back as the same float.
+        for f in [1e21, 8.95e-14, -2.5e-6, f64::MAX, 5e-324] {
+            let doc = parse(&format!("table.t\nv\n{}", format_float(f))).unwrap();
+            assert_eq!(doc.get("t").unwrap().rows[0]["v"], Value::Float(f));
+        }
+    }
+
+    #[test]
+    fn test_canonical_row_sort_uses_plain_decimal_floats() {
+        // Sorted by the written text: "0.0000000000000895" < "0.0000001" <
+        // "2.5". An exponent spelling ("8.95e-14") would sort after "1e-7".
+        let mut b = Block::new("table", "t");
+        b.fields = vec!["v".to_string()];
+        for f in [2.5, 1e-7, 8.95e-14] {
+            let mut r = Row::new();
+            r.insert("v".to_string(), Value::Float(f));
+            b.rows.push(r);
+        }
+        let doc = Document { blocks: vec![b] };
+        assert_eq!(
+            dumps_canonical(&doc).unwrap(),
+            "table.t\nv\n0.0000000000000895\n0.0000001\n2.5"
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_big_int_json_is_exact_digit_string() {
+        let doc = parse("table.p\nid n\n1 1234567890123456789012345\n2 18446744073709551615").unwrap();
+        let json = doc.to_json(false);
+        assert!(json.contains("\"1234567890123456789012345\""), "{json}");
+        assert!(json.contains("\"18446744073709551615\""), "{json}");
+        // A JSON string never deserializes back into BigInt.
+        let v: Value = serde_json::from_str("\"1234567890123456789012345\"").unwrap();
+        assert_eq!(v, Value::String("1234567890123456789012345".into()));
+        // json_to_document keeps a u64-sized number exact.
+        let back = json_to_document("{\"t\": [{\"n\": 18446744073709551615}]}").unwrap();
+        assert_eq!(
+            back.get("t").unwrap().rows[0]["n"],
+            Value::BigInt("18446744073709551615".into())
+        );
+    }
+
+    #[test]
+    fn test_float_ties_resolve_like_python_and_javascript() {
+        // Exactly halfway between two equally short candidates: round half to
+        // even, as repr() and toString() do, not Display's round half up.
+        assert_eq!(format_float(1469697441709070.25), "1469697441709070.2");
+        assert_eq!(format_float(-1929906756875188.25), "-1929906756875188.2");
+        // Everything else is unchanged.
+        assert_eq!(format_float(1e21), "1000000000000000000000.0");
+        assert_eq!(format_float(8.95e-14), "0.0000000000000895");
+        assert_eq!(format_float(0.1), "0.1");
+        assert_eq!(format_float(1.0), "1.0");
+        assert_eq!(format_float(-0.0), "-0.0");
+        assert_eq!(format_float(5e-324), format!("0.{}5", "0".repeat(323)));
+        assert_eq!(format_float(f64::MAX), format!("17976931348623157{}.0", "0".repeat(292)));
     }
 }

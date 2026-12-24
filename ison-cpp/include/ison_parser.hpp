@@ -27,6 +27,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cmath>
+#include <clocale>
+#include <cstdlib>
+#include <cerrno>
 
 // C++17 detection
 #if __cplusplus >= 201703L
@@ -115,7 +118,8 @@ enum class ValueType {
     Int,
     Float,
     String,
-    Reference
+    Reference,
+    BigInt      // integer outside int64, held exactly as normalized digits
 };
 
 /**
@@ -143,6 +147,16 @@ public:
 
     Value(const std::shared_ptr<Reference>& r) : type_(ValueType::Reference), ref_val_(r) {}
     Value(std::shared_ptr<Reference>&& r) : type_(ValueType::Reference), ref_val_(std::move(r)) {}
+
+    /**
+     * @brief Build the integer value for a token matching -?[0-9]+.
+     *
+     * Leading zeros are stripped and "-0" becomes 0. A value inside int64 is
+     * the ordinary Int; one outside it is a BigInt holding its exact digits
+     * (no bignum arithmetic, only text). Throws ISONError for anything that is
+     * not an optional '-' followed by ASCII digits.
+     */
+    static Value from_integer_string(const std::string& text);
 
     // Copy and move
     Value(const Value& other) : type_(other.type_), data_(other.data_),
@@ -180,6 +194,7 @@ public:
     bool is_float() const { return type_ == ValueType::Float; }
     bool is_string() const { return type_ == ValueType::String; }
     bool is_reference() const { return type_ == ValueType::Reference; }
+    bool is_big_int() const { return type_ == ValueType::BigInt; }
 
     // Value access (throws if wrong type)
     bool as_bool() const {
@@ -199,6 +214,13 @@ public:
 
     const std::string& as_string() const {
         if (type_ != ValueType::String) throw std::runtime_error("Value is not a string");
+        return str_val_;
+    }
+
+    /// The exact digits of an integer outside int64: optional '-', no leading
+    /// zeros. Throws unless is_big_int().
+    const std::string& as_big_int() const {
+        if (type_ != ValueType::BigInt) throw std::runtime_error("Value is not a big int");
         return str_val_;
     }
 
@@ -227,6 +249,42 @@ class ISONError : public std::runtime_error {
 public:
     explicit ISONError(const std::string& message) : std::runtime_error(message) {}
 };
+
+inline Value Value::from_integer_string(const std::string& text) {
+    size_t i = 0;
+    bool negative = false;
+    if (i < text.size() && text[i] == '-') {
+        negative = true;
+        ++i;
+    }
+    if (i == text.size()) throw ISONError("Not an integer: '" + text + "'");
+    for (size_t k = i; k < text.size(); ++k) {
+        if (text[k] < '0' || text[k] > '9') throw ISONError("Not an integer: '" + text + "'");
+    }
+    // Strip leading zeros, keeping a single digit for zero itself.
+    while (i + 1 < text.size() && text[i] == '0') ++i;
+    const std::string digits = text.substr(i);
+    if (digits == "0") negative = false;
+
+    // int64 holds 19 digits at most; at exactly 19 compare against the limit
+    // (the digit strings have equal length, so string order is numeric order).
+    if (digits.size() < 19 ||
+        (digits.size() == 19 &&
+         digits <= (negative ? "9223372036854775808" : "9223372036854775807"))) {
+        uint64_t magnitude = 0;
+        for (size_t k = 0; k < digits.size(); ++k) {
+            magnitude = magnitude * 10 + static_cast<uint64_t>(digits[k] - '0');
+        }
+        if (!negative) return Value(static_cast<long long>(magnitude));
+        if (magnitude == 9223372036854775808ULL) return Value(-9223372036854775807LL - 1);
+        return Value(-static_cast<long long>(magnitude));
+    }
+
+    Value v;
+    v.type_ = ValueType::BigInt;
+    v.str_val_ = negative ? "-" + digits : digits;
+    return v;
+}
 
 class ISONSyntaxError : public ISONError {
 public:
@@ -285,39 +343,101 @@ public:
 // values and flat keys containing dots round-trip correctly.
 namespace detail {
 
-// Render a double in ISON's canonical numeric form.
+// strtod() reads the decimal point of the current C locale, so a program that
+// called setlocale(LC_NUMERIC, "de_DE") would stop parsing "0.5". Everything
+// that goes through here is spelled with '.', so swap in the locale's own
+// point first.
+inline double parse_double_c(const std::string& text) {
+    std::string t = text;
+    const std::lconv* lc = std::localeconv();
+    if (lc && lc->decimal_point && lc->decimal_point[0] != '\0' &&
+        !(lc->decimal_point[0] == '.' && lc->decimal_point[1] == '\0')) {
+        std::string::size_type dot = t.find('.');
+        if (dot != std::string::npos) t.replace(dot, 1, lc->decimal_point);
+    }
+    // Out of range is not an error: strtod gives +-inf or a denormal, as
+    // Python's float() does. errno is left alone.
+    return std::strtod(t.c_str(), NULL);
+}
+
+// Render a double in ISON's canonical numeric form: PLAIN DECIMAL, never an
+// exponent, as the shortest digits that read back as exactly the same double,
+// with at least one fractional digit ("1.0", not "1"). So 1e21 is
+// "1000000000000000000000.0" and 8.95e-14 is "0.0000000000000895". An integral
+// double keeps its ".0" so it reads back as a float rather than an integer, and
+// negative zero is "-0.0". inf, -inf and nan are spelled as written here.
 //
-// ISON has one integer-valued number: a double that happens to be integral
-// renders as an integer, which the default ostringstream formatting already
-// does. The format defines it that way because JavaScript cannot do otherwise --
-// there 1.0 and 1 are the same value.
-//
-// Negative zero is the exception, and the only one. It is integral but has no
-// integer form, and the default formatting renders it "-0", which reads back as
-// the integer 0 and loses the sign. "-0.0" keeps it.
+// Shortest digits: try 1..17 significant digits with "%.*e" (correctly rounded)
+// and keep the first that parses back to the same double; the closest p-digit
+// decimal round-trips whenever any p-digit decimal does, so this is the same
+// digit string as Python's repr(). The digits and exponent are then taken from
+// that text and laid out by hand, so neither the locale's decimal point nor
+// printf's choice of notation reaches the output.
 //
 // Used for the canonical row sort key as well as for emission: if the two used
 // different renderings, two ports could order the same rows differently while
 // each emitted correct bytes.
 inline std::string format_double(double d) {
-    if (d == 0.0 && std::signbit(d)) {
-        return "-0.0";
+    if (std::isnan(d)) return "nan";
+    if (std::isinf(d)) return d < 0 ? "-inf" : "inf";
+    if (d == 0.0) return std::signbit(d) ? "-0.0" : "0.0";
+
+    const bool negative = d < 0;
+    const double a = negative ? -d : d;
+
+    std::string digits;
+    int exponent = 0;
+    char buf[48];
+    for (int precision = 1; precision <= 17; ++precision) {
+        std::snprintf(buf, sizeof(buf), "%.*e", precision - 1, a);
+        digits.clear();
+        const char* q = buf;
+        for (; *q != '\0' && *q != 'e' && *q != 'E'; ++q) {
+            if (*q >= '0' && *q <= '9') digits += *q;   // skips the locale's point
+        }
+        exponent = (*q != '\0') ? std::atoi(q + 1) : 0;
+
+        std::string candidate = digits.substr(0, 1);
+        if (digits.size() > 1) candidate += "." + digits.substr(1);
+        candidate += "e" + std::to_string(exponent);
+        bool ok = precision == 17 || parse_double_c(candidate) == a;
+        // The correctly rounded p-digit decimal can fall outside the interval
+        // that rounds to `a` while its upper neighbour is inside it: just
+        // below a power of two the interval is half as wide on the low side.
+        // Python's repr and the other ports still write the p-digit form
+        // there, so try the neighbours before giving up on p digits.
+        if (!ok) {
+            const unsigned long long m = std::strtoull(digits.c_str(), NULL, 10);
+            for (int step = 0; step < 2 && !ok; ++step) {
+                const unsigned long long n = step == 0 ? m + 1 : m - 1;
+                const std::string nd = std::to_string(n);
+                const int e10 = exponent - (precision - 1);   // value = n * 10^e10
+                if (parse_double_c(nd + "e" + std::to_string(e10)) == a) {
+                    digits = nd;
+                    exponent = e10 + static_cast<int>(nd.size()) - 1;
+                    ok = true;
+                }
+            }
+        }
+        if (ok) break;
     }
-    std::ostringstream oss;
-    oss << d;
-    std::string s = oss.str();
-    // A double renders as a float. The default formatting drops the ".0" from
-    // an integral value, so 1.0 came out as "1" and was read back as the
-    // integer 1 -- corrupting the value in transport, silently, between two
-    // systems that both believed they were speaking ISON.
-    if (s.find('.') == std::string::npos &&
-        s.find('e') == std::string::npos &&
-        s.find('E') == std::string::npos &&
-        s.find("inf") == std::string::npos &&
-        s.find("nan") == std::string::npos) {
-        s += ".0";
+    while (digits.size() > 1 && digits[digits.size() - 1] == '0') {
+        digits.erase(digits.size() - 1);
     }
-    return s;
+
+    // The value is 0.<digits> * 10^point.
+    const int point = exponent + 1;
+    const int count = static_cast<int>(digits.size());
+    std::string out;
+    if (point <= 0) {
+        out = "0." + std::string(static_cast<size_t>(-point), '0') + digits;
+    } else if (point >= count) {
+        out = digits + std::string(static_cast<size_t>(point - count), '0') + ".0";
+    } else {
+        out = digits.substr(0, static_cast<size_t>(point)) + "." +
+              digits.substr(static_cast<size_t>(point));
+    }
+    return negative ? "-" + out : out;
 }
 
 // Decode the UTF-8 sequence starting at s[i] into a code point, and set len to
@@ -386,16 +506,73 @@ inline bool looks_like_summary_separator(const std::string& s) {
     return s.compare(0, 3, "---") == 0;
 }
 
+// Whether cp is a Unicode decimal digit: general category Nd, which is what
+// Python's float() (the oracle for looks_like_number below) accepts as a digit.
+// Other numerics -- U+066B ARABIC DECIMAL SEPARATOR, superscripts, fractions,
+// letter numerals -- are not Nd and are not digits here either.
+//
+// Generated from Python 3.12.7 (unicodedata 15.0.0) with
+//   unicodedata.category(chr(cp)) == 'Nd'
+// merged into contiguous runs, sorted, inclusive. Regenerate when the oracle's
+// Unicode version moves; a newer Python only ever adds runs.
+inline bool is_decimal_digit(uint32_t cp) {
+    struct Range { uint32_t lo, hi; };
+    static const Range ranges[] = {
+        {0x0030, 0x0039}, {0x0660, 0x0669}, {0x06F0, 0x06F9}, {0x07C0, 0x07C9},
+        {0x0966, 0x096F}, {0x09E6, 0x09EF}, {0x0A66, 0x0A6F}, {0x0AE6, 0x0AEF},
+        {0x0B66, 0x0B6F}, {0x0BE6, 0x0BEF}, {0x0C66, 0x0C6F}, {0x0CE6, 0x0CEF},
+        {0x0D66, 0x0D6F}, {0x0DE6, 0x0DEF}, {0x0E50, 0x0E59}, {0x0ED0, 0x0ED9},
+        {0x0F20, 0x0F29}, {0x1040, 0x1049}, {0x1090, 0x1099}, {0x17E0, 0x17E9},
+        {0x1810, 0x1819}, {0x1946, 0x194F}, {0x19D0, 0x19D9}, {0x1A80, 0x1A89},
+        {0x1A90, 0x1A99}, {0x1B50, 0x1B59}, {0x1BB0, 0x1BB9}, {0x1C40, 0x1C49},
+        {0x1C50, 0x1C59}, {0xA620, 0xA629}, {0xA8D0, 0xA8D9}, {0xA900, 0xA909},
+        {0xA9D0, 0xA9D9}, {0xA9F0, 0xA9F9}, {0xAA50, 0xAA59}, {0xABF0, 0xABF9},
+        {0xFF10, 0xFF19}, {0x104A0, 0x104A9}, {0x10D30, 0x10D39},
+        {0x11066, 0x1106F}, {0x110F0, 0x110F9}, {0x11136, 0x1113F},
+        {0x111D0, 0x111D9}, {0x112F0, 0x112F9}, {0x11450, 0x11459},
+        {0x114D0, 0x114D9}, {0x11650, 0x11659}, {0x116C0, 0x116C9},
+        {0x11730, 0x11739}, {0x118E0, 0x118E9}, {0x11950, 0x11959},
+        {0x11C50, 0x11C59}, {0x11D50, 0x11D59}, {0x11DA0, 0x11DA9},
+        {0x11F50, 0x11F59}, {0x16A60, 0x16A69}, {0x16AC0, 0x16AC9},
+        {0x16B50, 0x16B59}, {0x1D7CE, 0x1D7FF}, {0x1E140, 0x1E149},
+        {0x1E2F0, 0x1E2F9}, {0x1E4F0, 0x1E4F9}, {0x1E950, 0x1E959},
+        {0x1FBF0, 0x1FBF9},
+    };
+    size_t lo = 0, hi = sizeof(ranges) / sizeof(ranges[0]);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (cp < ranges[mid].lo) hi = mid;
+        else if (cp > ranges[mid].hi) lo = mid + 1;
+        else return true;
+    }
+    return false;
+}
+
+// Byte length of the decimal digit starting at s[i], or 0 if there is none.
+// An overlong encoding (an ASCII or shorter code point spelled in more bytes)
+// is not a digit, and a malformed byte decodes as itself, which no digit is.
+inline size_t decimal_digit_len(const std::string& s, size_t i) {
+    if (i >= s.size()) return 0;
+    size_t len = 1;
+    uint32_t cp = utf8_decode(s, i, len);
+    if (len == 1) return (cp >= '0' && cp <= '9') ? 1 : 0;
+    if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000)) {
+        return 0;
+    }
+    return is_decimal_digit(cp) ? len : 0;
+}
+
 // Consumes digit ('_'? digit)* at i; false if there is no digit there.
 inline bool skip_number_digits(const std::string& s, size_t& i) {
-    if (i >= s.size() || !std::isdigit(static_cast<unsigned char>(s[i]))) return false;
-    ++i;
+    size_t n = decimal_digit_len(s, i);
+    if (n == 0) return false;
+    i += n;
     while (i < s.size()) {
-        if (std::isdigit(static_cast<unsigned char>(s[i]))) {
-            ++i;
-        } else if (s[i] == '_' && i + 1 < s.size() &&
-                   std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
-            i += 2;
+        n = decimal_digit_len(s, i);
+        if (n != 0) {
+            i += n;
+        } else if (s[i] == '_' && (n = decimal_digit_len(s, i + 1)) != 0) {
+            i += 1 + n;
         } else {
             break;
         }
@@ -412,10 +589,11 @@ inline bool skip_number_digits(const std::string& s, size_t& i) {
 //   [sign] "nan" | "inf" | "infinity"         (any case)
 //
 // where digits may hold single '_' separators between digits, and exponent is
-// 'e'/'E', an optional sign and digits. It includes forms no ISON reader turns
-// into a number ("1e5", "+1", "1.", "nan", "1_000"); hex ("0x1F") is not part
-// of it. Known gap: Python also accepts non-ASCII decimal digits, which this
-// does not (the header is dependency-free and C++11 has no Unicode digit class).
+// 'e'/'E', an optional sign and digits. A digit is any Unicode decimal digit
+// (category Nd), in the integer, fraction and exponent parts alike, as in
+// Python; the sign, '.', '_', 'e' and the words are ASCII only. The input is
+// UTF-8. It includes forms no ISON reader turns into a number ("1e5", "+1",
+// "1.", "nan", "1_000", "\u0663\u0664"); hex ("0x1F") is not part of it.
 inline bool looks_like_number(const std::string& s) {
     size_t i = 0;
     if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
@@ -891,11 +1069,11 @@ public:
         if (token == "null" || token == "~") return Value(nullptr);
 
         if (is_integer(token)) {
-            return Value(static_cast<int64_t>(std::stoll(token)));
+            return Value::from_integer_string(token);
         }
 
         if (is_float(token)) {
-            return Value(std::stod(token));
+            return Value(detail::parse_double_c(token));
         }
 
         if (token.size() > 1 && token[0] == ':') {
@@ -923,22 +1101,18 @@ private:
         return true;
     }
 
+    // Exactly -?digits.digits, as in every other port. ".5" and "5." are
+    // strings: ison-py quotes them on output, so reading them as floats here
+    // would change their type and bytes.
     static bool is_float(const std::string& s) {
-        if (s.empty()) return false;
-        size_t start = (s[0] == '-') ? 1 : 0;
-        bool has_dot = false;
-        bool has_digit = false;
-        for (size_t i = start; i < s.size(); ++i) {
-            if (s[i] == '.') {
-                if (has_dot) return false;
-                has_dot = true;
-            } else if (std::isdigit(static_cast<unsigned char>(s[i]))) {
-                has_digit = true;
-            } else {
-                return false;
-            }
-        }
-        return has_dot && has_digit;
+        size_t i = (!s.empty() && s[0] == '-') ? 1 : 0;
+        size_t int_digits = 0;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) { ++i; ++int_digits; }
+        if (int_digits == 0 || i >= s.size() || s[i] != '.') return false;
+        ++i;
+        size_t frac_digits = 0;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) { ++i; ++frac_digits; }
+        return frac_digits > 0 && i == s.size();
     }
 };
 
@@ -1385,6 +1559,7 @@ private:
             case ValueType::Null: return "";  // null values sort to end
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
+            case ValueType::BigInt: return v.as_big_int();
             case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return v.as_string();
             case ValueType::Reference: {
@@ -1491,6 +1666,7 @@ private:
             case ValueType::Null: return "null";
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
+            case ValueType::BigInt: return v.as_big_int();
             case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return quote_if_needed(v.as_string());
             case ValueType::Reference: {
@@ -1553,6 +1729,37 @@ private:
 // JSON Output
 // =============================================================================
 
+namespace detail {
+// JSON string body: the two reserved characters and every control character
+// below U+0020. Everything else, including UTF-8 bytes, passes through.
+inline std::string json_escape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    static const char hex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 0xF];
+                } else {
+                    out += static_cast<char>(c);
+                }
+        }
+    }
+    return out;
+}
+}  // namespace detail
+
 inline std::string Document::to_json(int indent) const {
     std::string ind(static_cast<size_t>(indent), ' ');
     std::ostringstream oss;
@@ -1560,7 +1767,7 @@ inline std::string Document::to_json(int indent) const {
     oss << "{\n";
     for (size_t bi = 0; bi < blocks.size(); ++bi) {
         const Block& block = blocks[bi];
-        oss << ind << "\"" << block.name << "\": [\n";
+        oss << ind << "\"" << detail::json_escape(block.name) << "\": [\n";
 
         for (size_t ri = 0; ri < block.rows.size(); ++ri) {
             const Row& row = block.rows[ri];
@@ -1568,18 +1775,19 @@ inline std::string Document::to_json(int indent) const {
 
             size_t fi = 0;
             for (Row::const_iterator it = row.begin(); it != row.end(); ++it, ++fi) {
-                oss << ind << ind << ind << "\"" << it->first << "\": ";
+                oss << ind << ind << ind << "\"" << detail::json_escape(it->first) << "\": ";
 
                 const Value& v = it->second;
                 switch (v.type()) {
                     case ValueType::Null: oss << "null"; break;
                     case ValueType::Bool: oss << (v.as_bool() ? "true" : "false"); break;
                     case ValueType::Int: oss << v.as_int(); break;
-                    case ValueType::Float: oss << v.as_float(); break;
-                    case ValueType::String: oss << "\"" << v.as_string() << "\""; break;
+                    case ValueType::BigInt: oss << v.as_big_int(); break;
+                    case ValueType::Float: oss << detail::format_double(v.as_float()); break;
+                    case ValueType::String: oss << "\"" << detail::json_escape(v.as_string()) << "\""; break;
                     case ValueType::Reference: {
                         std::shared_ptr<Reference> r = v.as_reference_ptr();
-                        oss << "\"" << (r ? r->to_ison() : "null") << "\"";
+                        oss << "\"" << (r ? detail::json_escape(r->to_ison()) : "null") << "\"";
                         break;
                     }
                 }
@@ -1968,6 +2176,7 @@ private:
             case ValueType::Null: return "";  // null values sort to end
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
+            case ValueType::BigInt: return v.as_big_int();
             case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return v.as_string();
             case ValueType::Reference: {
@@ -2026,6 +2235,7 @@ private:
             case ValueType::Null: return "null";
             case ValueType::Bool: return v.as_bool() ? "true" : "false";
             case ValueType::Int: return std::to_string(v.as_int());
+            case ValueType::BigInt: return v.as_big_int();
             case ValueType::Float: return detail::format_double(v.as_float());
             case ValueType::String: return quote_if_needed(v.as_string());
             case ValueType::Reference: {
@@ -2150,11 +2360,13 @@ inline bool is_int(const Value& v) { return v.is_int(); }
 inline bool is_float(const Value& v) { return v.is_float(); }
 inline bool is_string(const Value& v) { return v.is_string(); }
 inline bool is_reference(const Value& v) { return v.is_reference(); }
+inline bool is_big_int(const Value& v) { return v.is_big_int(); }
 
 inline bool as_bool(const Value& v) { return v.as_bool(); }
 inline int64_t as_int(const Value& v) { return v.as_int(); }
 inline double as_float(const Value& v) { return v.as_float(); }
 inline const std::string& as_string(const Value& v) { return v.as_string(); }
+inline const std::string& as_big_int(const Value& v) { return v.as_big_int(); }
 
 } // namespace ison
 

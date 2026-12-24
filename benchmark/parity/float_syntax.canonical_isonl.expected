@@ -1,0 +1,15 @@
+table.t|id v|1 ".5"
+table.t|id v|10 -1.5
+table.t|id v|11 "+5"
+table.t|id v|12 -5
+table.t|id v|13 7
+table.t|id v|14 1.5
+table.t|id v|15 0.0
+table.t|id v|2 "5."
+table.t|id v|3 "+1.5"
+table.t|id v|4 "1.5e3"
+table.t|id v|5 0x10
+table.t|id v|6 "1_0"
+table.t|id v|7 "nan"
+table.t|id v|8 "inf"
+table.t|id v|9 1.5
